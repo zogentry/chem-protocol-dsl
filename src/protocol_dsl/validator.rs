@@ -1,11 +1,10 @@
-//! Deterministic SnapAI DSL v5.5 structural, token, and chemistry validator
-//! ported faithfully from `DslValidator.service.ts`.
+//! Deterministic Protocol DSL v5.5 structural, token, and chemistry validator.
 
-use super::parser::{clean_dsl_response, is_pressure_token, parse_dsl, snapai_to_protocol_ir};
+use super::parser::{clean_dsl_response, compact_dsl_to_protocol_ir, is_pressure_token, parse_dsl};
 use crate::validator::{validate_protocol, ValidationSeverity};
 use serde::{Deserialize, Serialize};
 
-/// Severity of a SnapAI DSL v5.5 validation finding.
+/// Severity of a Protocol DSL v5.5 validation finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DslIssueSeverity {
@@ -25,14 +24,14 @@ pub struct DslValidationIssue {
     pub suggestion: Option<String>,
 }
 
-/// Result of validating a SnapAI DSL v5.5 string.
+/// Result of validating a Protocol DSL v5.5 string.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DslValidationResult {
     pub valid: bool,
     pub issues: Vec<DslValidationIssue>,
 }
 
-/// Configuration knobs matching `ValidatorOptions` from `DslValidator.service.ts`.
+/// Configuration knobs for [`validate_dsl`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ValidatorOptions {
     pub allow_missing_workup: bool,
@@ -44,7 +43,7 @@ pub struct ValidatorOptions {
     pub check_chemistry: bool,
 }
 
-/// Validate a complete SnapAI DSL v5.5 string (structural + token grammar).
+/// Validate a complete Protocol DSL v5.5 string (structural + token grammar).
 pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidationResult, String> {
     if dsl.trim().is_empty() {
         return Err("DSL input must be a non-empty string".to_owned());
@@ -138,8 +137,11 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
         validate_purification(line, &mut issues, options.partial);
     }
 
-    // Verify reagent references used in REACTION_ are declared when REAGENTS: header is present
+    // Verify reagent table sanity and references used in REACTION_ when REAGENTS: header is present
     let parsed = parse_dsl(&cleaned);
+    if cleaned.contains("REAGENTS:") {
+        validate_reagents_section(&cleaned, &mut issues);
+    }
     if cleaned.contains("REAGENTS:") && !options.partial {
         if parsed.product.is_empty() {
             push_issue(
@@ -157,7 +159,7 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
     }
 
     if options.check_chemistry && !options.partial {
-        let ir = snapai_to_protocol_ir(&parsed);
+        let ir = compact_dsl_to_protocol_ir(&parsed);
         let chem_report = validate_protocol(&ir);
         for ci in chem_report.issues {
             // Only forward substantive physical/stoichiometric findings (skip generic
@@ -188,7 +190,7 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
     Ok(DslValidationResult { valid, issues })
 }
 
-/// Validate a SnapAI DSL v5.5 document with both grammar/token checks AND
+/// Validate a Protocol DSL v5.5 document with both grammar/token checks AND
 /// deterministic physical chemistry checks (boiling point, yield bounds, stoichiometry).
 pub fn validate_dsl_with_chemistry(dsl: &str) -> Result<DslValidationResult, String> {
     validate_dsl(
@@ -200,7 +202,7 @@ pub fn validate_dsl_with_chemistry(dsl: &str) -> Result<DslValidationResult, Str
     )
 }
 
-/// Validate a partial/streaming SnapAI DSL v5.5 fragment.
+/// Validate a partial/streaming Protocol DSL v5.5 fragment.
 pub fn validate_partial_dsl(partial_dsl: &str) -> Result<DslValidationResult, String> {
     validate_dsl(
         partial_dsl,
@@ -1106,4 +1108,83 @@ fn is_number(s: &str) -> bool {
 fn is_decimal_number(s: &str) -> bool {
     s.split_once('.')
         .is_some_and(|(a, b)| is_bare_digits(a) && is_bare_digits(b))
+}
+
+fn validate_reagents_section(cleaned: &str, issues: &mut Vec<DslValidationIssue>) {
+    let mut in_reagents = false;
+    let mut seen_keys = std::collections::BTreeSet::new();
+
+    for raw in cleaned.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "REAGENTS:" {
+            in_reagents = true;
+            continue;
+        }
+        if line.starts_with("SETUP_")
+            || line.starts_with("REACTION_")
+            || line.starts_with("WORKUP_")
+            || line.starts_with("PURIFICATION_")
+            || line.starts_with("NOTES_")
+        {
+            in_reagents = false;
+            continue;
+        }
+        if !in_reagents {
+            continue;
+        }
+
+        let Some((raw_key, raw_val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if !super::parser::is_reagent_header_key(key) {
+            continue;
+        }
+        if !seen_keys.insert(key.to_owned()) {
+            push_issue(
+                issues,
+                "REAGENTS:",
+                DslIssueSeverity::Error,
+                format!("Duplicate key \"{key}\" in REAGENTS: section"),
+                Some(line),
+                Some("Give each reagent or solvent a unique key (e.g., R1, R2, solv1, solv2)"),
+            );
+        }
+
+        let val = raw_val.trim();
+        let (_name, amounts_opt) = super::parser::split_trailing_amounts(val);
+        let Some(amounts) = amounts_opt else {
+            continue;
+        };
+        let inner = amounts
+            .trim()
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(amounts.trim());
+        for part in inner.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let is_neg = part.starts_with('-');
+            let abs_part = part.strip_prefix('-').unwrap_or(part).trim();
+            if let Some((num_str, unit)) = super::parser::split_num_and_rest(abs_part) {
+                if let Ok(mag) = num_str.parse::<f64>() {
+                    let signed = if is_neg { -mag } else { mag };
+                    let is_pct = unit == "%" || unit.starts_with("% ");
+                    if (is_pct && signed < 0.0) || (!is_pct && signed <= 0.0) {
+                        push_issue(
+                            issues,
+                            "REAGENTS:",
+                            DslIssueSeverity::Error,
+                            format!(
+                                "Non-positive quantity \"{part}\" for {key}; expected a positive value"
+                            ),
+                            Some(line),
+                            Some("Provide positive quantities or omit optional parenthesized amounts"),
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

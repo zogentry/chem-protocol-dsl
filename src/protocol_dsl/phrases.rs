@@ -1,5 +1,5 @@
-//! Chemistry terminology lookup tables and pure formatting helpers ported from
-//! `phrase-constants.ts`, `phrase-utils.ts`, and `auto-format-protocol/index.ts`.
+//! Chemistry terminology lookup tables and pure formatting helpers for canonical
+//! Protocol DSL rendering and SI prose serialization.
 
 /// Convert ASCII digits immediately following ASCII letters into Unicode subscripts.
 ///
@@ -71,9 +71,22 @@ pub fn serialize_list(items: &[String]) -> String {
     }
 }
 
-/// Capitalize the first character of a string while preserving the remainder.
+/// Capitalize the first character of a string while preserving leading chemical
+/// locant/configuration prefixes such as `n-`, `tert-`, `cis-`, and `o-`.
 #[must_use]
 pub fn capitalize(s: &str) -> String {
+    const CHEMICAL_PREFIXES: &[&str] = &[
+        "trans-", "tert-", "sec-", "cis-", "rac-", "ent-", "n-", "s-", "t-", "i-", "o-", "m-", "p-",
+    ];
+    if CHEMICAL_PREFIXES.iter().any(|prefix| {
+        s.strip_prefix(prefix).is_some_and(|rest| {
+            rest.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+        })
+    }) {
+        return s.to_owned();
+    }
     let mut chars = s.chars();
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),

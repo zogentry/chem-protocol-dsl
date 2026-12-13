@@ -1,10 +1,10 @@
-//! Verbatim SnapAI DSL v5.5 LLM system prompt and validator self-correction prompt.
+//! Verbatim Protocol DSL v5.5 LLM system prompt and validator self-correction prompt.
 
-/// Full SnapAI DSL v5.5 system prompt (formal BNF grammar, stackable vessel descriptors,
+/// Full Protocol DSL v5.5 system prompt (formal BNF grammar, stackable vessel descriptors,
 /// photochemistry, high-pressure reactors, microwave synthesis, stock solutions, eluent
 /// additives, 31 core rules, 13 worked examples, 24-item verification checklist, and
 /// exact reagent/amount preservation rules).
-pub const DSL_SYSTEM_PROMPT_V55: &str = include_str!("../../prompts/snapai-dsl-v5.5.txt");
+pub const DSL_SYSTEM_PROMPT_V55: &str = include_str!("../../prompts/protocol-dsl-v5.5.txt");
 
 /// Validator self-correction prompt fed back to the LLM when [`super::validate_dsl`]
 /// reports structural or token errors.

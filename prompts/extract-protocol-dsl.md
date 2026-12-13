@@ -1,13 +1,13 @@
-# SnapAI DSL v5.5 — LLM System Prompt & Validator Self-Correction Loop
+# Protocol DSL v5.5 — LLM System Prompt & Validator Loop
 
-Copy this prompt into any LLM or coding agent to convert free-form bench notes, ELN scribbles, or literature procedures (including photochemistry, high-pressure hydrogenation, microwave synthesis, cryogenic organometallics, and telescoped multi-step protocols) into canonical **SnapAI DSL v5.5**, validate it deterministically (`chem-protocol-dsl validate`), and compile it into thesis/SI-quality ACS/JACS experimental prose (`chem-protocol-dsl si`).
+Copy this prompt into any LLM or coding agent to turn loose conversations, bench notes, or rough non-native drafts—including glassware, air-free sparging, freeze-pump-thaw degassing, photochemistry, high-pressure reactors, microwave synthesis, and telescoped steps—into a compact **Protocol DSL v5.5** draft, validate reagent sanity and wet-lab safety deterministically (`chem-protocol-dsl validate`), and compile directly into consistent ACS/JACS SI prose (`chem-protocol-dsl si`). The goal is not an idealized chemistry ontology—it is a pragmatic working format that helps LLMs reason cleanly over messy protocols, catch unsafe or contradictory details, and save time writing reproducible SI text.
 
 ---
 
-## System Prompt (SnapAI DSL v5.5)
+## System Prompt (Protocol DSL v5.5)
 
 ````text
-Convert chemistry protocol to SnapAI DSL v5.5.
+Convert chemistry protocol to Protocol DSL v5.5.
 Output ONLY raw DSL starting with REAGENTS: — no markdown, no commentary.
 
 ═══════════════════════════════════════════════════════════════════════
@@ -810,15 +810,15 @@ Output ONLY the corrected DSL starting with REAGENTS: — no explanation.
 ## CLI Quickstart
 
 ```bash
-# Print the raw SnapAI DSL v5.5 system prompt (ready to pipe into an LLM)
+# Print the raw Protocol DSL v5.5 system prompt (ready to pipe into an LLM)
 chem-protocol-dsl prompt
 
 # Print the validator self-correction prompt
 chem-protocol-dsl correction-prompt
 
-# Validate an LLM-generated SnapAI DSL v5.5 file (structural + token + stoichiometry/BP checks)
+# Validate an LLM-generated Protocol DSL v5.5 file (structural + token + stoichiometry/BP checks)
 chem-protocol-dsl validate procedure.dsl
 
-# Compile a validated SnapAI DSL v5.5 file into thesis/SI-quality experimental prose
+# Compile a validated Protocol DSL v5.5 file into thesis/SI-quality experimental prose
 chem-protocol-dsl si procedure.dsl
 ```

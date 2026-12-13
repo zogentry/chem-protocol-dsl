@@ -2,9 +2,9 @@
 #![forbid(unsafe_code)]
 
 use chem_protocol_dsl::{
-    decode_dsl_with_table, decode_freeform, encode_dsl, format_issues, format_llm_feedback,
-    is_snapai_dsl, parse_dsl, parse_snapai_dsl, protocol_ir_json_schema, render_markdown,
-    render_si_prose, snapai_to_protocol_ir, validate_dsl_with_chemistry, validate_protocol,
+    compact_dsl_to_protocol_ir, decode_dsl_with_table, decode_freeform, encode_dsl, format_issues,
+    format_llm_feedback, is_compact_dsl, parse_compact_dsl, parse_dsl, protocol_ir_json_schema,
+    render_markdown, render_si_prose, validate_dsl_with_chemistry, validate_protocol,
     DecoderOptions, ProtocolIr, CORRECTION_PROMPT, DSL_SYSTEM_PROMPT_V55,
 };
 use std::env;
@@ -38,7 +38,7 @@ fn main() {
             };
             let content = read_file(path);
             let as_json = args.iter().any(|a| a == "--json");
-            if is_snapai_dsl(&content) {
+            if is_compact_dsl(&content) {
                 let res = validate_dsl_with_chemistry(&content).unwrap_or_else(|e| {
                     eprintln!("validation error: {e}");
                     process::exit(1);
@@ -47,7 +47,7 @@ fn main() {
                     println!("{}", serde_json::to_string_pretty(&res).unwrap());
                 } else if res.issues.is_empty() {
                     println!(
-                        "VALID: SnapAI DSL v5.5 passed all grammar, token, and chemistry checks."
+                        "VALID: Protocol DSL v5.5 passed all grammar, token, and chemistry checks."
                     );
                 } else {
                     println!("{}", format_issues(&res.issues));
@@ -86,9 +86,9 @@ fn main() {
                 process::exit(2);
             };
             let content = read_file(path);
-            if is_snapai_dsl(&content) {
-                let parsed = parse_snapai_dsl(&content);
-                let ir = snapai_to_protocol_ir(&parsed);
+            if is_compact_dsl(&content) {
+                let parsed = parse_compact_dsl(&content);
+                let ir = compact_dsl_to_protocol_ir(&parsed);
                 println!("{}", serde_json::to_string_pretty(&ir).unwrap());
             } else if path.ends_with(".dsl") || content.contains("@reagent") {
                 let ir = parse_dsl(&content).unwrap_or_else(|e| {
@@ -117,10 +117,10 @@ fn main() {
                 process::exit(2);
             };
             let content = read_file(path);
-            if is_snapai_dsl(&content) {
+            if is_compact_dsl(&content) {
                 let prose = decode_dsl_with_table(&content, &[], &DecoderOptions::default())
                     .unwrap_or_else(|e| {
-                        eprintln!("SnapAI DSL decode error: {e}");
+                        eprintln!("Protocol DSL decode error: {e}");
                         process::exit(1);
                     });
                 println!("{prose}");
@@ -145,8 +145,8 @@ fn read_file(path: &str) -> String {
 }
 
 fn parse_ir_input(path: &str, content: &str) -> ProtocolIr {
-    if is_snapai_dsl(content) {
-        snapai_to_protocol_ir(&parse_snapai_dsl(content))
+    if is_compact_dsl(content) {
+        compact_dsl_to_protocol_ir(&parse_compact_dsl(content))
     } else if path.ends_with(".json") {
         serde_json::from_str(content).unwrap_or_else(|e| {
             eprintln!("invalid JSON IR in '{path}': {e}");
@@ -166,12 +166,12 @@ fn print_usage() {
     eprintln!(
         "chem-protocol-dsl CLI\n\
          Subcommands:\n\
-         \tprompt                            Print the full SnapAI DSL v5.5 LLM system prompt\n\
+         \tprompt                            Print the full Protocol DSL v5.5 LLM system prompt\n\
          \tcorrection-prompt                 Print the validator self-correction prompt\n\
          \tschema                            Emit Draft 2020-12 JSON Schema for ProtocolIr\n\
-         \tvalidate <file> [--json]          Validate SnapAI DSL v5.5 or ProtocolIr JSON\n\
+         \tvalidate <file> [--json]          Validate Protocol DSL v5.5 or ProtocolIr JSON\n\
          \tencode <ir.json>                  Encode JSON IR -> canonical .dsl\n\
-         \tdecode <file.dsl|prose.txt>       Decode SnapAI v5.5 / .dsl / prose -> JSON IR\n\
+         \tdecode <file.dsl|prose.txt>       Decode Protocol DSL v5.5 / .dsl / prose -> JSON IR\n\
          \tmarkdown <file.dsl|ir.json>       Render notebook-ready Markdown table & steps\n\
          \tsi <file.dsl|ir.json>             Compile thesis/SI-quality experimental prose"
     );
