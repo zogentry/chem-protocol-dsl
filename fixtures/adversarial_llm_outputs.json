@@ -1,0 +1,249 @@
+[
+  {
+    "id": "adv-01-hallucinated-yield-pct",
+    "description": "Hallucinated 118% isolated yield while remaining JSON-Schema valid if unconstrained",
+    "expected_code": "yield_out_of_range",
+    "candidate_ir": {
+      "schema_version": "1.0.0",
+      "title": "Suzuki Coupling",
+      "conditions": { "temperature_c": 80.0, "atmosphere": "nitrogen", "solvent": "1,4-dioxane" },
+      "reagents": [
+        { "id": "R1", "name": "4-Bromoanisole", "role": "starting", "mw_g_mol": 187.036, "equivalents": 1.0, "mass_mg": 187.0, "mmol": 1.0, "limiting": true },
+        { "id": "P1", "name": "4-Methoxybiphenyl", "role": "product", "mw_g_mol": 184.238 }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1"], "details": "Heat at 80 °C." }],
+      "isolated_yield": { "product_id": "P1", "isolated_mg": 165.8, "isolated_pct": 118.0 }
+    },
+    "repaired_ir": {
+      "schema_version": "1.0.0",
+      "title": "Suzuki Coupling",
+      "conditions": { "temperature_c": 80.0, "atmosphere": "nitrogen", "solvent": "1,4-dioxane" },
+      "reagents": [
+        { "id": "R1", "name": "4-Bromoanisole", "role": "starting", "mw_g_mol": 187.036, "equivalents": 1.0, "mass_mg": 187.0, "mmol": 1.0, "limiting": true },
+        { "id": "P1", "name": "4-Methoxybiphenyl", "role": "product", "mw_g_mol": 184.238 }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1"], "details": "Heat at 80 °C." }],
+      "isolated_yield": { "product_id": "P1", "isolated_mg": 165.8, "isolated_pct": 90.0 }
+    }
+  },
+  {
+    "id": "adv-02-mass-exceeds-theoretical",
+    "description": "Isolated mass (220 mg) exceeds 100% theoretical yield (184.2 mg) for 1.0 mmol scale",
+    "expected_code": "yield_mass_exceeds_theoretical",
+    "candidate_ir": {
+      "schema_version": "1.0.0",
+      "title": "Reduction of Benzophenone",
+      "conditions": { "temperature_c": 23.0, "solvent": "methanol" },
+      "reagents": [
+        { "id": "R1", "name": "Benzophenone", "role": "starting", "mw_g_mol": 182.222, "equivalents": 1.0, "mass_mg": 182.2, "mmol": 1.0, "limiting": true },
+        { "id": "P1", "name": "Benzhydrol", "role": "product", "mw_g_mol": 184.238 }
+      ],
+      "steps": [{ "section": "reaction", "op": "stir", "refs": ["R1"], "details": "Stir 1 h." }],
+      "isolated_yield": { "product_id": "P1", "isolated_mg": 220.0 }
+    },
+    "repaired_ir": {
+      "schema_version": "1.0.0",
+      "title": "Reduction of Benzophenone",
+      "conditions": { "temperature_c": 23.0, "solvent": "methanol" },
+      "reagents": [
+        { "id": "R1", "name": "Benzophenone", "role": "starting", "mw_g_mol": 182.222, "equivalents": 1.0, "mass_mg": 182.2, "mmol": 1.0, "limiting": true },
+        { "id": "P1", "name": "Benzhydrol", "role": "product", "mw_g_mol": 184.238 }
+      ],
+      "steps": [{ "section": "reaction", "op": "stir", "refs": ["R1"], "details": "Stir 1 h." }],
+      "isolated_yield": { "product_id": "P1", "isolated_mg": 173.2, "isolated_pct": 94.0 }
+    }
+  },
+  {
+    "id": "adv-03-mass-mmol-mw-mismatch",
+    "description": "Reagent mass_mg / mw_g_mol = 1.2 mmol contradicts LLM-generated mmol=3.0",
+    "expected_code": "mass_mmol_mw_mismatch",
+    "candidate_ir": {
+      "schema_version": "1.0.0",
+      "title": "Acylation",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "Aniline", "role": "starting", "mw_g_mol": 93.129, "equivalents": 1.0, "mass_mg": 93.1, "mmol": 1.0, "limiting": true },
+        { "id": "R2", "name": "Acetic anhydride", "role": "reagent", "mw_g_mol": 102.09, "equivalents": 3.0, "mass_mg": 122.5, "mmol": 3.0 }
+      ],
+      "steps": [{ "section": "reaction", "op": "stir", "refs": ["R1", "R2"] }]
+    },
+    "repaired_ir": {
+      "schema_version": "1.0.0",
+      "title": "Acylation",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "Aniline", "role": "starting", "mw_g_mol": 93.129, "equivalents": 1.0, "mass_mg": 93.1, "mmol": 1.0, "limiting": true },
+        { "id": "R2", "name": "Acetic anhydride", "role": "reagent", "mw_g_mol": 102.09, "equivalents": 1.2, "mass_mg": 122.5, "mmol": 1.2 }
+      ],
+      "steps": [{ "section": "reaction", "op": "stir", "refs": ["R1", "R2"] }]
+    }
+  },
+  {
+    "id": "adv-04-equivalence-mismatch",
+    "description": "LLM reports 0.5 equiv while specifying 2.5 mmol vs 1.0 mmol limiting substrate",
+    "expected_code": "equivalence_mismatch",
+    "candidate_ir": {
+      "schema_version": "1.0.0",
+      "title": "Etherification",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "Phenol", "role": "starting", "mw_g_mol": 94.113, "equivalents": 1.0, "mass_mg": 94.1, "mmol": 1.0, "limiting": true },
+        { "id": "R2", "name": "K2CO3", "role": "reagent", "mw_g_mol": 138.205, "equivalents": 0.5, "mass_mg": 345.5, "mmol": 2.5 }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1", "R2"] }]
+    },
+    "repaired_ir": {
+      "schema_version": "1.0.0",
+      "title": "Etherification",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "Phenol", "role": "starting", "mw_g_mol": 94.113, "equivalents": 1.0, "mass_mg": 94.1, "mmol": 1.0, "limiting": true },
+        { "id": "R2", "name": "K2CO3", "role": "reagent", "mw_g_mol": 138.205, "equivalents": 2.5, "mass_mg": 345.5, "mmol": 2.5 }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1", "R2"] }]
+    }
+  },
+  {
+    "id": "adv-05-hallucinated-cas-checksum",
+    "description": "Hallucinated CAS digit 104-92-9 instead of 104-92-7 caught deterministically",
+    "expected_code": "invalid_cas_checksum",
+    "candidate_ir": {
+      "schema_version": "1.0.0",
+      "title": "CAS Typo Catch",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "4-Bromoanisole", "role": "starting", "cas": "104-92-9", "mw_g_mol": 187.036, "mass_mg": 187.0, "mmol": 1.0, "limiting": true }
+      ],
+      "steps": [{ "section": "setup", "op": "charge", "refs": ["R1"] }]
+    },
+    "repaired_ir": {
+      "schema_version": "1.0.0",
+      "title": "CAS Typo Catch",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "4-Bromoanisole", "role": "starting", "cas": "104-92-7", "mw_g_mol": 187.036, "mass_mg": 187.0, "mmol": 1.0, "limiting": true }
+      ],
+      "steps": [{ "section": "setup", "op": "charge", "refs": ["R1"] }]
+    }
+  },
+  {
+    "id": "adv-06-dangling-reagent-ref",
+    "description": "Step references @C99 which was omitted from the stoichiometry table",
+    "expected_code": "unknown_reagent_reference",
+    "candidate_ir": {
+      "schema_version": "1.0.0",
+      "title": "Dangling Reference",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "Benzaldehyde", "role": "starting", "mass_mg": 106.1, "mmol": 1.0, "limiting": true }
+      ],
+      "steps": [{ "section": "setup", "op": "charge", "refs": ["R1", "C99"] }]
+    },
+    "repaired_ir": {
+      "schema_version": "1.0.0",
+      "title": "Dangling Reference",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "Benzaldehyde", "role": "starting", "mass_mg": 106.1, "mmol": 1.0, "limiting": true },
+        { "id": "C99", "name": "NaBH4", "role": "reagent", "mass_mg": 45.4, "mmol": 1.2, "equivalents": 1.2 }
+      ],
+      "steps": [{ "section": "setup", "op": "charge", "refs": ["R1", "C99"] }]
+    }
+  },
+  {
+    "id": "adv-07-open-vessel-above-bp",
+    "description": "Open flask heated to 110 °C in DCM (bp 40 °C) without sealed=true",
+    "expected_code": "solvent_boiling_point_exceeded",
+    "candidate_ir": {
+      "schema_version": "1.0.0",
+      "title": "Superheated Unsealed Solvent",
+      "conditions": { "temperature_c": 110.0, "solvent": "dcm", "sealed": false },
+      "reagents": [
+        { "id": "R1", "name": "Styrene", "role": "starting", "mass_mg": 104.2, "mmol": 1.0, "limiting": true }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "temperature_c": 110.0, "solvent": "dcm" }]
+    },
+    "repaired_ir": {
+      "schema_version": "1.0.0",
+      "title": "Superheated Unsealed Solvent",
+      "conditions": { "temperature_c": 110.0, "solvent": "toluene", "sealed": false },
+      "reagents": [
+        { "id": "R1", "name": "Styrene", "role": "starting", "mass_mg": 104.2, "mmol": 1.0, "limiting": true }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "temperature_c": 110.0, "solvent": "toluene" }]
+    }
+  },
+  {
+    "id": "adv-08-solution-molarity-mismatch",
+    "description": "Solution volume (5 mL) * 1.0 M = 5 mmol contradicts claimed 2.0 mmol",
+    "expected_code": "solution_volume_molarity_mismatch",
+    "candidate_ir": {
+      "schema_version": "1.0.0",
+      "title": "Titrated Base Stock Mismatch",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "Benzophenone", "role": "starting", "mass_mg": 182.2, "mmol": 1.0, "limiting": true },
+        { "id": "R2", "name": "MeMgBr in Et2O", "role": "reagent", "volume_ml": 5.0, "molarity_m": 1.0, "mmol": 2.0, "equivalents": 2.0 }
+      ],
+      "steps": [{ "section": "setup", "op": "charge", "refs": ["R1", "R2"] }]
+    },
+    "repaired_ir": {
+      "schema_version": "1.0.0",
+      "title": "Titrated Base Stock Mismatch",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "Benzophenone", "role": "starting", "mass_mg": 182.2, "mmol": 1.0, "limiting": true },
+        { "id": "R2", "name": "MeMgBr in Et2O", "role": "reagent", "volume_ml": 2.0, "molarity_m": 1.0, "mmol": 2.0, "equivalents": 2.0 }
+      ],
+      "steps": [{ "section": "setup", "op": "charge", "refs": ["R1", "R2"] }]
+    }
+  },
+  {
+    "id": "adv-09-formula-mw-mismatch",
+    "description": "Formula C7H6O2 (122.123 g/mol) contradicts hallucinated mw_g_mol=195.0",
+    "expected_code": "formula_mw_mismatch",
+    "candidate_ir": {
+      "schema_version": "1.0.0",
+      "title": "Formula MW Disagreement",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "Benzoic acid", "role": "starting", "formula": "C7H6O2", "mw_g_mol": 195.0, "mass_mg": 122.1, "mmol": 1.0, "limiting": true }
+      ],
+      "steps": [{ "section": "setup", "op": "charge", "refs": ["R1"] }]
+    },
+    "repaired_ir": {
+      "schema_version": "1.0.0",
+      "title": "Formula MW Disagreement",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "Benzoic acid", "role": "starting", "formula": "C7H6O2", "mw_g_mol": 122.123, "mass_mg": 122.1, "mmol": 1.0, "limiting": true }
+      ],
+      "steps": [{ "section": "setup", "op": "charge", "refs": ["R1"] }]
+    }
+  },
+  {
+    "id": "adv-10-multiple-limiting-reagents",
+    "description": "Both substrate and coupling partner tagged limiting=true simultaneously",
+    "expected_code": "multiple_limiting_reagents",
+    "candidate_ir": {
+      "schema_version": "1.0.0",
+      "title": "Dual Limiting Error",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "4-Bromoanisole", "role": "starting", "mass_mg": 187.0, "mmol": 1.0, "equivalents": 1.0, "limiting": true },
+        { "id": "R2", "name": "Phenylboronic acid", "role": "reagent", "mass_mg": 146.3, "mmol": 1.2, "equivalents": 1.2, "limiting": true }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1", "R2"] }]
+    },
+    "repaired_ir": {
+      "schema_version": "1.0.0",
+      "title": "Dual Limiting Error",
+      "conditions": {},
+      "reagents": [
+        { "id": "R1", "name": "4-Bromoanisole", "role": "starting", "mass_mg": 187.0, "mmol": 1.0, "equivalents": 1.0, "limiting": true },
+        { "id": "R2", "name": "Phenylboronic acid", "role": "reagent", "mass_mg": 146.3, "mmol": 1.2, "equivalents": 1.2, "limiting": false }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1", "R2"] }]
+    }
+  }
+]

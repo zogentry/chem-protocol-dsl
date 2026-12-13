@@ -1,0 +1,143 @@
+[
+  {
+    "fixture_id": "proc-01-suzuki",
+    "raw_output": "Reagents: 4-bromoanisole (187 mg), phenylboronic acid, K2CO3, Pd(PPh3)4. Heat in dioxane at 80C for 2h. Yield 90%.",
+    "structured_unvalidated_ir": {
+      "schema_version": "1.0.0",
+      "title": "Suzuki Coupling",
+      "conditions": { "temperature_c": 80.0, "solvent": "1,4-dioxane" },
+      "reagents": [
+        { "id": "R1", "name": "4-Bromoanisole", "role": "starting", "mw_g_mol": 187.036, "mass_mg": 187.0, "mmol": 1.0, "equivalents": 1.0, "limiting": true },
+        { "id": "R2", "name": "Phenylboronic acid", "role": "reagent", "mw_g_mol": 121.93, "mass_mg": 146.3, "mmol": 2.4, "equivalents": 1.2 }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1", "R2"] }],
+      "isolated_yield": { "isolated_pct": 90.0 }
+    }
+  },
+  {
+    "fixture_id": "proc-02-fischer-esterification",
+    "raw_output": "{\"title\": \"Fischer Esterification of Benzoic Acid\", \"steps\": [\"Reflux 4 h\"]}",
+    "structured_unvalidated_ir": {
+      "schema_version": "1.0.0",
+      "title": "Fischer Esterification of Benzoic Acid",
+      "conditions": { "temperature_c": 65.0, "solvent": "methanol", "reflux": true },
+      "reagents": [
+        { "id": "R1", "name": "Benzoic acid", "role": "starting", "formula": "C7H6O2", "cas": "65-85-0", "mw_g_mol": 122.123, "mass_mg": 610.6, "mmol": 5.0, "equivalents": 1.0, "limiting": true }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1"] }],
+      "isolated_yield": { "isolated_mg": 578.6, "isolated_pct": 85.0 }
+    }
+  },
+  {
+    "fixture_id": "proc-03-aspirin-acylation",
+    "raw_output": "Mix salicylic acid 690 mg and Ac2O, heat 60C, quench with ice water, 112% crude yield.",
+    "structured_unvalidated_ir": {
+      "schema_version": "1.0.0",
+      "title": "Aspirin Acylation",
+      "conditions": { "temperature_c": 60.0 },
+      "reagents": [
+        { "id": "R1", "name": "Salicylic acid", "role": "starting", "mw_g_mol": 138.122, "mass_mg": 690.6, "mmol": 5.0, "limiting": true },
+        { "id": "P1", "name": "Aspirin", "role": "product", "mw_g_mol": 180.159 }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1"] }],
+      "isolated_yield": { "product_id": "P1", "isolated_mg": 738.6, "isolated_pct": 112.0 }
+    }
+  },
+  {
+    "fixture_id": "proc-04-nabh4-reduction",
+    "raw_output": "{\"schema_version\":\"1.0.0\",\"title\":\"Sodium Borohydride Reduction\",\"conditions\":{\"temperature_c\":23,\"solvent\":\"methanol\"},\"reagents\":[{\"id\":\"R1\",\"name\":\"Benzophenone\",\"role\":\"starting\",\"mw_g_mol\":182.222,\"mass_mg\":364.4,\"mmol\":2.0,\"limiting\":true}],\"steps\":[{\"section\":\"reaction\",\"op\":\"stir\",\"refs\":[\"R1\"]}],\"isolated_yield\":{\"isolated_pct\":94}}",
+    "structured_unvalidated_ir": {
+      "schema_version": "1.0.0",
+      "title": "Sodium Borohydride Reduction",
+      "conditions": { "temperature_c": 23.0, "solvent": "methanol" },
+      "reagents": [
+        { "id": "R1", "name": "Benzophenone", "role": "starting", "mw_g_mol": 182.222, "mass_mg": 364.4, "mmol": 2.0, "limiting": true }
+      ],
+      "steps": [{ "section": "reaction", "op": "stir", "refs": ["R1"] }],
+      "isolated_yield": { "isolated_pct": 94.0 }
+    }
+  },
+  {
+    "fixture_id": "proc-05-tosylation",
+    "raw_output": "```json\n{\"title\": \"Tosylation\", \"steps\": [{\"op\": \"stir\"}]}\n```",
+    "structured_unvalidated_ir": {
+      "schema_version": "1.0.0",
+      "title": "Tosylation of Benzyl Alcohol",
+      "conditions": { "temperature_c": 23.0, "solvent": "dcm" },
+      "reagents": [
+        { "id": "R1", "name": "Benzyl alcohol", "role": "starting", "cas": "100-51-9", "mw_g_mol": 108.14, "mass_mg": 216.3, "mmol": 2.0, "limiting": true }
+      ],
+      "steps": [{ "section": "reaction", "op": "stir", "refs": ["R1"] }]
+    }
+  },
+  {
+    "fixture_id": "proc-06-swern-oxidation",
+    "raw_output": "Swern oxidation of benzyl alcohol with (COCl)2/DMSO/Et3N in CH2Cl2 at -78 C -> 91%.",
+    "structured_unvalidated_ir": {
+      "schema_version": "1.0.0",
+      "title": "Swern Oxidation",
+      "conditions": { "temperature_c": -78.0, "atmosphere": "argon", "solvent": "dcm" },
+      "reagents": [
+        { "id": "R1", "name": "Benzyl alcohol", "role": "starting", "mw_g_mol": 108.14, "mass_mg": 216.3, "mmol": 2.0, "limiting": true }
+      ],
+      "steps": [{ "section": "setup", "op": "charge", "refs": ["R1", "R2_MISSING"] }]
+    }
+  },
+  {
+    "fixture_id": "proc-07-boc-protection",
+    "raw_output": "{\"schema_version\":\"1.0.0\",\"title\":\"N-Boc Protection\",\"conditions\":{\"temperature_c\":60,\"solvent\":\"thf\"},\"reagents\":[{\"id\":\"R1\",\"name\":\"Aniline\",\"role\":\"starting\",\"mass_mg\":279.4,\"mmol\":3.0,\"limiting\":true}],\"steps\":[{\"section\":\"reaction\",\"op\":\"heat\",\"refs\":[\"R1\"]}],\"isolated_yield\":{\"isolated_pct\":94}}",
+    "structured_unvalidated_ir": {
+      "schema_version": "1.0.0",
+      "title": "N-Boc Protection",
+      "conditions": { "temperature_c": 60.0, "solvent": "thf" },
+      "reagents": [
+        { "id": "R1", "name": "Aniline", "role": "starting", "mw_g_mol": 93.129, "mass_mg": 279.4, "mmol": 3.0, "limiting": true }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1"] }],
+      "isolated_yield": { "isolated_pct": 94.0 }
+    }
+  },
+  {
+    "fixture_id": "proc-08-prilezhaev-epoxidation",
+    "raw_output": "Dissolve styrene in DCM, heat 85C? Wait, stir at rt 4h with mCPBA -> styrene oxide 87%.",
+    "structured_unvalidated_ir": {
+      "schema_version": "1.0.0",
+      "title": "Styrene Epoxidation",
+      "conditions": { "temperature_c": 85.0, "solvent": "dcm", "sealed": false },
+      "reagents": [
+        { "id": "R1", "name": "Styrene", "role": "starting", "mw_g_mol": 104.152, "mass_mg": 208.3, "mmol": 2.0, "limiting": true }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1"], "temperature_c": 85.0, "solvent": "dcm" }]
+    }
+  },
+  {
+    "fixture_id": "proc-09-williamson-ether",
+    "raw_output": "Phenol + BnBr + K2CO3 in DMF 70C 6h -> 93% yield.",
+    "structured_unvalidated_ir": {
+      "schema_version": "1.0.0",
+      "title": "Williamson Ether Synthesis",
+      "conditions": { "temperature_c": 70.0, "atmosphere": "nitrogen", "solvent": "dmf" },
+      "reagents": [
+        { "id": "R1", "name": "Phenol", "role": "starting", "mw_g_mol": 94.113, "mass_mg": 188.2, "mmol": 2.0, "equivalents": 1.0, "limiting": true },
+        { "id": "R2", "name": "Benzyl bromide", "role": "reagent", "mw_g_mol": 171.037, "mass_mg": 410.5, "mmol": 2.4, "equivalents": 1.2 },
+        { "id": "P1", "name": "Benzyl phenyl ether", "role": "product", "mw_g_mol": 184.238 }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1", "R2"] }],
+      "isolated_yield": { "product_id": "P1", "isolated_mg": 342.7, "isolated_pct": 93.0 }
+    }
+  },
+  {
+    "fixture_id": "proc-10-stock-solution-buchwald",
+    "raw_output": "{\"title\":\"Sealed Vial Coupling\",\"reagents\":[{\"id\":\"R1\",\"role\":\"starting\"}],\"steps\":[]}",
+    "structured_unvalidated_ir": {
+      "schema_version": "1.0.0",
+      "title": "Sealed Vial Coupling",
+      "conditions": { "temperature_c": 95.0, "solvent": "thf", "sealed": true },
+      "reagents": [
+        { "id": "R1", "name": "4-Bromoanisole", "role": "starting", "mw_g_mol": 187.036, "mass_mg": 187.0, "mmol": 1.0, "limiting": true },
+        { "id": "R2", "name": "Morpholine 1M", "role": "reagent", "volume_ml": 4.0, "molarity_m": 1.0, "mmol": 1.5, "equivalents": 1.5 }
+      ],
+      "steps": [{ "section": "reaction", "op": "heat", "refs": ["R1", "R2"] }]
+    }
+  }
+]

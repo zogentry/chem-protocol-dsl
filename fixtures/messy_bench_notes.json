@@ -1,0 +1,27 @@
+[
+  {
+    "id": "messy-01-suzuki-shorthand",
+    "expect_valid": true,
+    "notes": "25mL rbf under N2: 4-Br-anisole 187mg (1mmol) + PhB(OH)2 146mg (1.2eq) + K2CO3 346mg (2.5eq) + 5mol% Pd(PPh3)4 (58mg) in 5mL dioxane. 80C 2h -> TLC done. cooled, aq NH4Cl, ext EA x3, Na2SO4, rotovap, flash col -> 166mg white solid (90%)"
+  },
+  {
+    "id": "messy-02-boc-mixed-units",
+    "expect_valid": true,
+    "notes": "0.279 g aniline (3 mmol) + Boc2O 720mg (1.1 eq) in 9mL dry THF, N2, 60C 5h. rotovap & silica plug -> 0.545g tert-butyl phenylcarbamate (94%)"
+  },
+  {
+    "id": "messy-03-swern-bench-scribble",
+    "expect_valid": true,
+    "notes": "50mL flask Ar -78C: (COCl)2 381mg (1.5eq) in 12mL dry DCM, added DMSO 469mg (3eq) dropwise 15m, then BnOH 216mg (2mmol, 1eq) 30m, then Et3N 1.01g (5eq) -> warmed 0C 45m. H2O quench, DCM ext, brine, MgSO4, col -> 193mg PhCHO (91%)"
+  },
+  {
+    "id": "messy-04-sealed-vial-stock-soln",
+    "expect_valid": true,
+    "notes": "10mL mw vial, crimp cap, Ar: 4-bromoanisole 187mg (1mmol) + 1.5mL of 1M morpholine soln in THF (1.5eq). heated 95C 2h (sealed!). cooled rt, vented, H2O/EA workup, flash -> 174mg 4-morpholinoanisole (90%)"
+  },
+  {
+    "id": "messy-05-impossible-bench-error",
+    "expect_valid": false,
+    "notes": "open 25mL flask in DCM (10mL) at 85C o/n: styrene 208mg (2mmol) + mCPBA 449mg (1.3eq) -> isolated 290mg styrene oxide (120% yield?)"
+  }
+]
