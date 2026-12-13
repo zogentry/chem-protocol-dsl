@@ -2,10 +2,11 @@
 
 `chem-protocol-dsl` pairs a pragmatic wet-lab symbolic grammar (Protocol DSL v5.5) with a typed, physical-unit intermediate representation (`ProtocolIr`), deterministic stoichiometry/safety critic, and ACS/JACS Supporting Information (SI) compiler.
 
-Start with [DESIGN.md](DESIGN.md) before modifying grammar tokens, validation rules, or SI prose formatting.
+Start with [DESIGN.md](DESIGN.md) before modifying grammar tokens, validation rules, or SI prose formatting. For consuming the CLI or Rust crate from an external agent or ELN, see the [Agent & Library API Reference](README.md#agent--library-api-reference). Community PRs for unsupported chemistry or phrasing improvements are always welcome ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Architecture Invariants
 
+- **Low-Cost Symbolic DSL First, Local JSON Second:** Keep LLM/agent outputs in compact Protocol DSL v5.5 (~3–4.5× fewer tokens than JSON) and lift to typed `ProtocolIr` / JSON locally in Rust at zero token cost via `compact_dsl_to_protocol_ir()`.
 - **Dual-IR + Semantic Critic Pipeline:** Keep the lenient bench-note parser (`REAGENTS:`, `SETUP_`, phased `REACTION_`, `WORKUP_`, `PURIFICATION_`) decoupled from deterministic chemistry checks (`ProtocolIr`, physical newtypes in [`src/units.rs`](src/units.rs), 44-solvent boiling-point/CAS catalog in [`src/catalog.rs`](src/catalog.rs), and [`src/validator.rs`](src/validator.rs)).
 - **Lenient Input Format, Strict Physical Checks:** Tolerate harmless punctuation/layout variations in `REAGENTS:` tables while failing loudly on duplicate reagent keys, `<= 0` amounts, unsealed boiling-point violations, `> 100%` yields, invalid CAS checksums, and equivalent mismatches.
 - **Transport-Agnostic Offline Core:** The Rust crate compiles and passes `100%` offline with zero network calls or API keys (`serde` + `serde_json` only). Live LLM HTTP loops belong strictly outside Rust in opt-in scripts gated by explicit flags/env vars.

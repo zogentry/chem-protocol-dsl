@@ -1,9 +1,12 @@
 # chem-protocol-dsl
 
-> **Part of a larger chemistry ELN project:** `chem-protocol-dsl` and its companion browser structure editor [`snapdraw`](https://github.com/zogentry/snapdraw) are standalone building blocks extracted from a larger chemistry ELN codebase. Currently in pre-launch stabilization, `chem-protocol-dsl` exposes the prompt, compact working grammar, deterministic validator, and SI compiler so any LLM, agent, or chemist can turn messy lab conversations into reproducible procedures.
+> **Part of a larger chemistry ELN project:** `chem-protocol-dsl` (`v1.0.0`) and its companion browser structure editor [`snapdraw`](https://github.com/zogentry/snapdraw) are standalone open-source building blocks extracted from a larger chemistry ELN codebase.
+>
+> **PRs & chemistry suggestions welcome:** Synthetic chemistry is huge—if you hit any **unsupported chemistry** (e.g., flow, electrochemistry, glovebox/Schlenk setups, bioconjugation, specialized purifications), missing solvent/hazard checks, or have phrasing recommendations, please open an issue or PR! See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Why `chem-protocol-dsl`?
 
+- **~3×–4.5× lower LLM & agent token cost than JSON:** Asking an agent or LLM to emit verbose nested JSON for every step burns 3–4× more output tokens and drives up latency and repair costs. Across the worked examples below, compact Protocol DSL v5.5 uses **`1,522 B` vs. `4,538 B` minified (`2.98×`) / `6,859 B` pretty (`4.51×`) `ProtocolIr` JSON**—so models emit terse symbolic tokens cheaply, and Rust lifts validated protocols into typed `ProtocolIr` or JSON *locally at zero token cost* only when downstream code needs it.
 - **A pragmatic working bridge—it doesn't have to be perfect to work:** Asking an LLM to write academic prose directly from messy chat transcripts or half-remembered lab scribbles leads to dropped quantities, inconsistent tense, and missed hazards. Compiling through a compact working grammar forces missing parameters into the open and generates deterministic, uniform prose every time.
 - **Save hours formatting hasty lab notes:** Bench notes written mid-experiment are full of fragments (`rbf`, `rt`, `o/n`, `pH 2`, `3x`), mixed units, and implicit temperatures. Encoding notes into DSL tokens turns them straight into consistent ACS/JACS Supporting Information (SI) prose without repetitive manual editing.
 - **Level the playing field for non-native English chemists:** By capturing wet-lab operations in terse symbolic tokens rather than asking an LLM to freestyle academic prose, authors writing in any first language get idiomatic English SI paragraphs with exact numerical fidelity.
@@ -239,10 +242,55 @@ LLM_API_KEY=... LLM_BASE_URL=https://api.openai.com/v1 LLM_MODEL=gpt-4o-mini \
   node scripts/eval-live-llm.mjs --show-dsl --emit-si --require-key
 ```
 
+## Agent & Library API Reference
+
+Agents and downstream tools should keep LLM outputs in **compact Protocol DSL v5.5** (not JSON) to cut output token cost by ~3–4.5×, then call the deterministic CLI or Rust library locally for validation, repair prompts, SI prose compilation, or local JSON IR conversion.
+
+### CLI Subcommands (`chem-protocol-dsl`)
+
+| Subcommand | Input / Flags | Output & Exit Code |
+| --- | --- | --- |
+| `prompt` | — | Prints the verbatim 767-line Protocol DSL v5.5 system prompt (`stdout`, exit `0`). |
+| `correction-prompt` | — | Prints the validator self-correction prompt (`stdout`, exit `0`). |
+| `validate <file>` | `.dsl` or `.json`, optional `--json` | Runs grammar + chemistry critic; exits `0` when valid, `1` with fix hints when invalid (`2` on usage error). |
+| `si <file>` | Protocol DSL v5.5, canonical `.dsl`, or `ProtocolIr` `.json` | Compiles deterministic ACS/JACS SI prose (`stdout`, exit `0`). |
+| `decode <file>` | Protocol DSL v5.5, `.dsl`, or raw prose `.txt` | Lifts locally into typed `ProtocolIr` JSON at zero token cost (`stdout`, exit `0`). |
+| `markdown <file>` | `.dsl` or `.json` | Renders notebook-ready Markdown stoichiometry table & steps (`stdout`, exit `0`). |
+| `encode <ir.json>` | `ProtocolIr` JSON | Encodes typed JSON IR to canonical `@version` `.dsl` (`stdout`, exit `0`). |
+| `schema` | — | Emits the Draft 2020-12 JSON Schema for `ProtocolIr` (`stdout`, exit `0`). |
+
+### Minimal Rust Crate Integration (`chem_protocol_dsl`)
+
+```rust
+use chem_protocol_dsl::{
+    build_correction_prompt, clean_dsl_response, decode_dsl_with_table,
+    validate_dsl_with_chemistry, DecoderOptions, DSL_SYSTEM_PROMPT_V55,
+};
+
+// 1. Send DSL_SYSTEM_PROMPT_V55 + raw bench notes to your LLM (compact DSL output, not JSON).
+let dsl = clean_dsl_response(raw_llm_output);
+
+// 2. Validate grammar, reagent headers, boiling points, stoichiometry, and yield bounds offline.
+let report = validate_dsl_with_chemistry(&dsl)?;
+if !report.valid {
+    // Feed structured fix hints back to the LLM (bounded <= 2 repair turns).
+    let repair_prompt = build_correction_prompt(&dsl, &report.issues);
+    // ...call transport with repair_prompt...
+}
+
+// 3. Deterministically compile validated DSL into publication-grade SI prose.
+let si_prose = decode_dsl_with_table(&dsl, &[], &DecoderOptions::default())?;
+```
+
+*(For transport-agnostic orchestration with built-in retry bounds, see `encode_protocol()` and `auto_format_protocol()` in [`src/protocol_dsl/encoder.rs`](src/protocol_dsl/encoder.rs); for local JSON/IR conversion, call `compact_dsl_to_protocol_ir(&parse_compact_dsl(&dsl))`.)*
+
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) and [DESIGN.md](DESIGN.md) for architecture rules, PR conventions ([`.agents/skills/`](.agents/skills)), and offline verification steps. You can also opt into the local pre-commit check with `git config core.hooksPath .githooks`.
+**All are welcome to open issues or pull requests!** If you run into **unsupported chemistry** (new glassware, air-free setups, flow/electrochemistry, bioconjugation, specialized purifications), missing solvent boiling points, new hazard checks, or phrasing improvements, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Contributors and coding agents should also read [AGENTS.md](AGENTS.md) and [DESIGN.md](DESIGN.md) for architecture invariants, PR conventions ([`.agents/skills/`](.agents/skills)), and offline verification steps (`git config core.hooksPath .githooks` enables the optional local pre-commit check).
 
 ## License
 
 [MIT](LICENSE)
+
