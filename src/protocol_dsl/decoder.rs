@@ -663,11 +663,24 @@ fn generate_reaction_prose(
             continue;
         }
 
-        // Mid-reaction quench: quench-water, quench-satNH4Cl_stir60
+        // Mid-reaction quench: quench-water, quench-satNH4Cl_stir60, quench-2MHCl_until-"pH2"
         if let Some(rest) = s.strip_prefix("quench-") {
-            let (base, dur) = split_first_duration(rest);
+            let mut until_endpoint: Option<String> = None;
+            let mut core_parts = Vec::new();
+            for seg in rest.split('_') {
+                if let Some(clean) = parse_until_endpoint(seg) {
+                    until_endpoint = Some(clean);
+                } else {
+                    core_parts.push(seg);
+                }
+            }
+            let core = core_parts.join("_");
+            let (base, dur) = split_first_duration(&core);
             let qname = expand_aqueous_token(base, reagents);
             let mut sent = format!("The reaction was quenched with {qname}");
+            if let Some(ep) = until_endpoint {
+                sent.push_str(&format!(" until {ep}"));
+            }
             if let Some(d) = dur {
                 sent.push_str(&format!(" and stirred for {d}"));
             }
@@ -887,16 +900,29 @@ fn generate_workup_prose(
             continue;
         }
 
-        // Quench: quench-satNH4Cl, quench-"Rochelle's salt", quench-satNH4Cl_stir60
+        // Quench: quench-satNH4Cl, quench-"Rochelle's salt", quench-satNH4Cl_stir60, quench-2MHCl_until-"pH2"
         if let Some(rest) = step
             .strip_prefix("quench-")
             .or_else(|| step.strip_prefix("q-"))
         {
-            let (before_dur, dur) = split_first_duration(rest);
+            let mut until_endpoint: Option<String> = None;
+            let mut core_parts = Vec::new();
+            for seg in rest.split('_') {
+                if let Some(clean) = parse_until_endpoint(seg) {
+                    until_endpoint = Some(clean);
+                } else {
+                    core_parts.push(seg);
+                }
+            }
+            let core = core_parts.join("_");
+            let (before_dur, dur) = split_first_duration(&core);
             let (q_tok, vol_opt) = split_trailing_volume(before_dur);
             let expanded = expand_aqueous_token(q_tok, reagents);
             let vol = vol_opt.map(|v| format!(" ({v})")).unwrap_or_default();
             let mut sent = format!("The reaction was quenched with {expanded}{vol}");
+            if let Some(ep) = until_endpoint {
+                sent.push_str(&format!(" until {ep}"));
+            }
             if let Some(d) = dur {
                 sent.push_str(&format!(" and stirred for {d}"));
             }
@@ -975,7 +1001,7 @@ fn generate_workup_prose(
             continue;
         }
 
-        // Bare extract resilience (from DslDecoder.service.test.ts)
+        // Bare extract resilience when `extract` appears without a solvent segment
         if step == "extract" || step == "ext" {
             if has_transfer {
                 flush_transfer_and_washes(
@@ -1437,11 +1463,16 @@ fn format_temp_change_sentence(step: &str, subject: &str) -> String {
 
 fn parse_until_endpoint(seg: &str) -> Option<String> {
     let ep = seg.strip_prefix("until-")?;
-    Some(
-        ep.strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .map_or_else(|| ep.replace('-', " "), str::to_owned),
-    )
+    let raw = ep
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .map_or_else(|| ep.replace('-', " "), str::to_owned);
+    if let Some(rest) = raw.strip_prefix("pH").or_else(|| raw.strip_prefix("ph")) {
+        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return Some(format!("pH {rest}"));
+        }
+    }
+    Some(raw)
 }
 
 fn format_treat_sentence(rest: &str, reagents: &BTreeMap<String, ParsedReagentEntry>) -> String {

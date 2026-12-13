@@ -212,7 +212,7 @@ fn microwave_high_pressure_parr_telescoped_and_distillation_all_validate_and_dec
     assert!(parr_prose.contains("filtered through a pad of Celite"));
 
     let dist_prose = decode_dsl_with_table(examples[3], &[], &DecoderOptions::default()).unwrap();
-    assert!(dist_prose.contains("until pH2"));
+    assert!(dist_prose.contains("until pH 2"));
     assert!(dist_prose.contains("vacuum distillation (bp 78\u{2013}80 \u{00B0}C)"));
 
     let azeo_prose = decode_dsl_with_table(examples[4], &[], &DecoderOptions::default()).unwrap();
@@ -472,7 +472,7 @@ PURIFICATION_flash-reverse|[MeCN-0.1%TFA]/[H2O-0.1%TFA]-10to90%|product-white-so
         "tele_prose: {tele_prose}"
     );
     assert!(
-        tele_prose.contains("2 M") && tele_prose.contains("HCl until pH2"),
+        tele_prose.contains("2 M") && tele_prose.contains("HCl until pH 2"),
         "tele_prose: {tele_prose}"
     );
     assert!(
@@ -657,7 +657,80 @@ PURIFICATION_flash-normal|EtOAc/hex-15%|product-colorless-oil";
         "prose: {prose}"
     );
     assert!(
-        !prose.contains("2MHCl_until") && prose.contains("until pH2"),
+        !prose.contains("2MHCl_until") && prose.contains("until pH 2"),
         "prose: {prose}"
+    );
+
+    let dsl_quench = dsl.replace("treat-2MHCl_until-\"pH2\"", "quench-2MHCl_until-\"pH2\"");
+    let quench_val = validate_compact_dsl(&dsl_quench, ValidatorOptions::default()).unwrap();
+    assert!(
+        quench_val.valid,
+        "issues: {}",
+        format_issues(&quench_val.issues)
+    );
+    let quench_prose = decode_dsl_with_table(&dsl_quench, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        quench_prose.contains("The reaction was quenched with 2 M aq. HCl until pH 2."),
+        "quench_prose: {quench_prose}"
+    );
+}
+
+#[test]
+fn reagent_header_accepts_flexible_formats_and_catches_duplicates_negatives_and_chemical_prefix_case(
+) {
+    use chem_protocol_dsl::protocol_dsl::phrases::capitalize;
+
+    assert_eq!(capitalize("n-BuLi"), "n-BuLi");
+    assert_eq!(capitalize("tert-BuOK"), "tert-BuOK");
+    assert_eq!(capitalize("cis-2-butene"), "cis-2-butene");
+    assert_eq!(capitalize("o-xylene"), "o-xylene");
+    assert_eq!(capitalize("ketone"), "Ketone");
+
+    // Flexible reagent formats (omitted amounts, mixed units, solutions) stay valid
+    let flexible = "\
+REAGENTS:
+PRODUCT = target alcohol
+R1 = 2-methylcyclohexanone (112 mg, 1.0 mmol, 1.0 eq.)
+R2 = n-BuLi (0.48 mL, 1.2 equiv, 2.5 M in hexanes)
+R3 = anhydrous CeCl3
+solv1 = THF (5 mL)
+
+SETUP_rbf-25ml_(n2)|=TLC;
+REACTION_solv1+R1_cool-to--78 | R2_add-dropwise_stir30 | R3_stir15;
+WORKUP_quench-NH4Cl|extract-EtOAc-x2|dry-MgSO4|filter|conc;
+PURIFICATION_none";
+
+    let ok_res = validate_compact_dsl(flexible, ValidatorOptions::default()).unwrap();
+    assert!(ok_res.valid, "issues: {}", format_issues(&ok_res.issues));
+    let decoded = decode_dsl_with_table(flexible, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        decoded.contains("n-BuLi") && !decoded.contains("N-BuLi"),
+        "decoded: {decoded}"
+    );
+
+    // Duplicate keys and non-positive quantities fail deterministically
+    let bad = "\
+REAGENTS:
+PRODUCT = target alcohol (50 mg, 72%)
+R1 = benzaldehyde (0 mg, 1.0 mmol)
+R1 = duplicate key (-0.5 mmol)
+solv1 = THF (5 mL)
+
+SETUP_rbf|=TLC;
+REACTION_solv1+R1_roomtemp_stir15;
+WORKUP_conc;
+PURIFICATION_none";
+
+    let bad_res = validate_compact_dsl(bad, ValidatorOptions::default()).unwrap();
+    assert!(!bad_res.valid, "expected duplicate/negative errors");
+    let rendered = format_issues(&bad_res.issues);
+    assert!(
+        rendered.contains("Duplicate key \"R1\""),
+        "issues: {rendered}"
+    );
+    assert!(
+        rendered.contains("Non-positive quantity \"0 mg\"")
+            && rendered.contains("Non-positive quantity \"-0.5 mmol\""),
+        "issues: {rendered}"
     );
 }

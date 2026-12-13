@@ -3,10 +3,10 @@ name = "chem-protocol-dsl"
 version = "1.0.0"
 edition = "2021"
 license = "MIT"
-description = "Typed chemistry protocol IR, canonical DSL encoder/decoder, deterministic validator (semantic critic), and evaluation harness"
+description = "Pragmatic chemistry protocol DSL, deterministic safety/stoichiometry critic, and ACS/JACS SI compiler for LLM chats and loose bench notes"
 repository = "https://github.com/zogentry/chem-protocol-dsl"
 readme = "README.md"
-keywords = ["chemistry", "dsl", "stoichiometry", "validator", "llm-eval"]
+keywords = ["chemistry", "dsl", "llm", "stoichiometry", "eln"]
 categories = ["science", "parsing"]
 
 [dependencies]

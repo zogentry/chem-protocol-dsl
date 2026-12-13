@@ -711,7 +711,7 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
     }
 }
 
-fn is_reagent_header_key(key: &str) -> bool {
+pub(super) fn is_reagent_header_key(key: &str) -> bool {
     if key == "PRODUCT" || key == "solv" {
         return true;
     }
@@ -724,7 +724,7 @@ fn is_reagent_header_key(key: &str) -> bool {
     false
 }
 
-fn split_trailing_amounts(val: &str) -> (&str, Option<&str>) {
+pub(super) fn split_trailing_amounts(val: &str) -> (&str, Option<&str>) {
     let trimmed = val.trim();
     if !trimmed.ends_with(')') {
         return (trimmed, None);
@@ -783,7 +783,7 @@ fn parse_product_amounts(amounts_raw: &str) -> (Option<String>, Option<String>) 
     (amount, yield_pct)
 }
 
-fn split_num_and_rest(s: &str) -> Option<(&str, &str)> {
+pub(super) fn split_num_and_rest(s: &str) -> Option<(&str, &str)> {
     let bytes = s.as_bytes();
     let mut i = 0;
     let mut seen_digit = false;

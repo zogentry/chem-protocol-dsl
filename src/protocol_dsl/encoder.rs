@@ -49,10 +49,10 @@ pub struct EncoderOptions {
     /// Run deterministic stoichiometry/BP/yield checks alongside structural & token validation.
     #[serde(default)]
     pub check_chemistry: bool,
-    /// Allow omitted `WORKUP_` sections during draft encoding (matches `DslEncoder.service.ts`).
+    /// Allow omitted `WORKUP_` sections during draft encoding.
     #[serde(default = "default_true")]
     pub allow_missing_workup: bool,
-    /// Allow omitted `PURIFICATION_` sections during draft encoding (matches `DslEncoder.service.ts`).
+    /// Allow omitted `PURIFICATION_` sections during draft encoding.
     #[serde(default = "default_true")]
     pub allow_missing_purification: bool,
     #[serde(default)]
@@ -102,7 +102,7 @@ pub struct AutoFormatResult {
 }
 
 /// Extract numbered reagent keys (`1`, `2`, ...) from table data and heuristically
-/// detect `solv1` from free-form protocol text (`DslEncoder.service.ts`).
+/// detect `solv1` from free-form protocol text.
 ///
 /// Returns `(mapping, formatted)` where `formatted` preserves numerical row order followed by `solv1`.
 #[must_use]
@@ -277,13 +277,13 @@ where
     })
 }
 
-/// Convenience wrapper matching `quickValidate` from `DslEncoder.service.ts`.
+/// Validate canonical or draft DSL text using default validator options.
 pub fn quick_validate(dsl: &str) -> Result<DslValidationResult, String> {
     validate_dsl(dsl, ValidatorOptions::default())
 }
 
 // ============================================================================
-// SOLVENT DETECTION (1:1 WITH DslEncoder.service.ts)
+// SOLVENT DETECTION
 // ============================================================================
 
 #[derive(Debug, Clone, Copy)]
