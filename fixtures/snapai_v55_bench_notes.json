@@ -1,0 +1,32 @@
+[
+  {
+    "id": "photochem_singlet_o2",
+    "title": "Cryogenic Photochemistry with Concurrent O2 Sparge",
+    "notes": "Dissolved 2,3-dimethyl-2-butene (252 mg, 3.0 mmol, 1.00 equiv) and Rose Bengal (30 mg, 0.03 mmol, 0.01 equiv) in hexanes (15 mL, 0.2 M) inside a long quartz tube fitted with a rubber septum. Sparged with N2, cooled to -78 C, then irradiated with a 400 nm LED while sparging with O2 for 1 h (monitored by TLC). Loaded the crude reaction mixture directly onto a silica gel column and eluted with 10-25% Et2O/hexanes to give the allylic hydroperoxide (278 mg, 80%) as a white foam.",
+    "expect_valid": true
+  },
+  {
+    "id": "cryo_lda_alkylation",
+    "title": "Flame-Dried Low-Temperature LDA Alkylation",
+    "notes": "Flame-dried 100 mL rbf under N2 charged with cyclohexanone (980 mg, 10.0 mmol, 1.00 equiv) in dry THF (50 mL, 0.2 M), cooled to -78 C. Added LDA (2.0 M in THF, 6.0 mL, 12.0 mmol, 1.20 equiv) dropwise over 15 min, stirred 30 min at -78 C. Added benzyl bromide (1.71 g, 10.0 mmol, 1.00 equiv), warmed to rt and stirred 2 h (TLC). Quenched w/ sat NH4Cl, ext Et2O 3x, brine wash, dry MgSO4, filt, rotovap. Flash col 0-20% EtOAc/hex -> 2-benzylcyclohexanone (1.58 g, 84%) colorless oil.",
+    "expect_valid": true
+  },
+  {
+    "id": "parr_hydrogenation",
+    "title": "High-Pressure Parr Reactor Hydrogenation",
+    "notes": "4-Nitroacetophenone (1.65 g, 10.0 mmol, 1.00 equiv) and 10% Pd/C (165 mg, 10 wt%) in MeOH (40 mL, 0.25 M) charged to a Parr reactor. Pressurized to 50 psi H2, heated to 50 C, stirred 6 h. Vented, filtered through Celite, concd in vacuo to afford 4-aminoacetophenone (1.28 g, 95%) as a white solid.",
+    "expect_valid": true
+  },
+  {
+    "id": "telescoped_mesylate_azide",
+    "title": "Telescoped One-Pot Mesylation and Azide Displacement",
+    "notes": "3-Phenylpropan-1-ol (681 mg, 5.0 mmol, 1.00 equiv) and Et3N (1.05 mL, 7.5 mmol, 1.50 equiv) in DCM (25 mL, 0.2 M) cooled to 0 C. MsCl (0.46 mL, 6.0 mmol, 1.20 equiv) added dropwise, stirred 30 min. Quenched excess MsCl with water, added NaN3 (650 mg, 10.0 mmol, 2.00 equiv), warmed to 50 C o/n. Extracted DCM 3x, washed brine, dried Na2SO4, filtered, concd. Flash 10-30% EtOAc/hex -> (3-azidopropyl)benzene (677 mg, 84%) pale yellow oil.",
+    "expect_valid": true
+  },
+  {
+    "id": "messy_boc_protection",
+    "title": "Messy Bench Note Boc Protection",
+    "notes": "250ml rbf: benzylamine (1.07g, 10mmol, 1eq) + Et3N (1.67mL, 12mmol, 1.2eq) in THF (50mL, 0.2M). ice bath 0C, Boc2O (2.40g, 11mmol, 1.1eq) dropwise, warm rt o/n. rotovap, sat NaHCO3 quench, ext EA 3x, brine, Na2SO4, filt, conc. col 10% EA/hex -> tert-butyl benzylcarbamate (1.91g, 92%) white solid.",
+    "expect_valid": true
+  }
+]

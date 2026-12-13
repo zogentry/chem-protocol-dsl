@@ -1,0 +1,20 @@
+Your DSL output has validation issues. Fix them and output ONLY the corrected DSL.
+
+ORIGINAL PROTOCOL:
+{protocol}
+
+YOUR OUTPUT:
+{dsl}
+
+VALIDATION ISSUES:
+{issues}
+
+RULES FOR FIXING:
+- Ensure REAGENTS: section exists with PRODUCT = and numbered reagents (R1, R2, etc.)
+- Ensure SETUP_ line exists (e.g., SETUP_rbf|=TLC;)
+- Ensure REACTION_ line exists (e.g., REACTION_R1|R2_stir60;)
+- Only use tokens from the grammar - do not invent new tokens
+- conc, extract, wash, dry, filter go in WORKUP_
+- flash, recryst, product-X go in PURIFICATION_
+
+Output ONLY the corrected DSL starting with REAGENTS: — no explanation.

@@ -1,14 +1,19 @@
 #!/usr/bin/env node
 /**
- * Opt-in live LLM evaluation harness comparing:
- *   (A) structured JSON Schema extraction (single shot)
- *   (B) structured JSON Schema + deterministic Rust critic repair loop
+ * Opt-in live LLM evaluation harness for chem-protocol-dsl:
+ *
+ * Modes:
+ *   - Default (`--snapai`): tests the full SnapAI DSL v5.5 system prompt +
+ *     deterministic Rust validator + self-correction loop (up to 2 passes) +
+ *     v3.4 thesis/SI prose compiler against `fixtures/snapai_v55_bench_notes.json`.
+ *   - `--json-ir`: tests Draft 2020-12 JSON Schema extraction + critic loop
+ *     against `fixtures/procedures.json` (or `fixtures/messy_bench_notes.json` with `--messy`).
  *
  * Supports OpenAI-compatible endpoints including xAI (Grok) and OpenAI:
  *   - Set XAI_API_KEY (defaults to https://api.x.ai/v1 + grok-4.20-0309-non-reasoning)
  *   - Or set LLM_API_KEY / OPENAI_API_KEY (+ optional LLM_BASE_URL, LLM_MODEL)
- *   - Pass --messy to run against fixtures/messy_bench_notes.json
- *   - Exits 0 cleanly if no key is set unless --require-key is passed.
+ *   - Pass `--emit-si` to print the compiled SI prose for each passing protocol.
+ *   - Exits 0 cleanly if no key is set unless `--require-key` is passed.
  */
 
 import { execFileSync } from "node:child_process";
@@ -27,9 +32,12 @@ const baseUrl = (
 const model =
   process.env.LLM_MODEL ||
   (usingXaiDefault ? "grok-4.20-0309-non-reasoning" : "gpt-4o-mini");
+
 const requireKey = process.argv.includes("--require-key");
+const runJsonIr = process.argv.includes("--json-ir") || process.argv.includes("--messy");
 const runMessy = process.argv.includes("--messy");
 const emitSi = process.argv.includes("--emit-si");
+const showDsl = process.argv.includes("--show-dsl");
 
 if (!apiKey) {
   const msg =
@@ -43,30 +51,21 @@ if (!apiKey) {
 }
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
-const fixtureName = runMessy ? "messy_bench_notes.json" : "procedures.json";
-const items = JSON.parse(
-  fs.readFileSync(path.join(root, "fixtures", fixtureName), "utf8"),
-);
-const schema = JSON.parse(
-  execFileSync("cargo", ["run", "--quiet", "--bin", "chem-protocol-dsl", "--", "schema"], {
-    cwd: root,
-    encoding: "utf8",
-  }),
-);
 
-async function chatJson(messages, useStrictSchema) {
+// Build CLI once up front so per-item validate/si calls are instant
+execFileSync("cargo", ["build", "--quiet", "--bin", "chem-protocol-dsl"], { cwd: root });
+const binPath = path.join(root, "target", "debug", "chem-protocol-dsl");
+
+function runCli(args) {
+  return execFileSync(binPath, args, { cwd: root, encoding: "utf8" });
+}
+
+async function chat(messages, responseFormat) {
   const body = {
     model,
     temperature: 0,
     messages,
-    ...(useStrictSchema
-      ? {
-          response_format: {
-            type: "json_schema",
-            json_schema: { name: "protocol_ir", strict: false, schema },
-          },
-        }
-      : {}),
+    ...(responseFormat ? { response_format: responseFormat } : {}),
   };
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
@@ -83,43 +82,115 @@ async function chatJson(messages, useStrictSchema) {
   return payload.choices?.[0]?.message?.content || "";
 }
 
-function validateJsonIr(irObj) {
-  const tmpFile = path.join(root, "target", `.live-eval-${process.pid}.json`);
+function validateFile(content, ext) {
+  const tmpFile = path.join(root, "target", `.live-eval-${process.pid}.${ext}`);
   fs.mkdirSync(path.dirname(tmpFile), { recursive: true });
-  fs.writeFileSync(tmpFile, JSON.stringify(irObj, null, 2));
+  fs.writeFileSync(tmpFile, content);
   try {
-    const out = execFileSync(
-      "cargo",
-      ["run", "--quiet", "--bin", "chem-protocol-dsl", "--", "validate", tmpFile, "--json"],
-      { cwd: root, encoding: "utf8" },
-    );
+    const out = runCli(["validate", tmpFile, "--json"]);
     return JSON.parse(out);
   } catch (err) {
     const stdout = err.stdout?.toString?.() || "";
     try {
       return JSON.parse(stdout);
     } catch {
-      return { valid: false, error_count: 1, issues: [{ message: err.message }] };
+      return { valid: false, issues: [{ severity: "error", message: err.message }] };
     }
   } finally {
     fs.rmSync(tmpFile, { force: true });
   }
 }
 
-function compileSi(irObj) {
-  const tmpFile = path.join(root, "target", `.live-eval-si-${process.pid}.json`);
+function compileSiFile(content, ext) {
+  const tmpFile = path.join(root, "target", `.live-eval-si-${process.pid}.${ext}`);
   fs.mkdirSync(path.dirname(tmpFile), { recursive: true });
-  fs.writeFileSync(tmpFile, JSON.stringify(irObj, null, 2));
+  fs.writeFileSync(tmpFile, content);
   try {
-    return execFileSync(
-      "cargo",
-      ["run", "--quiet", "--bin", "chem-protocol-dsl", "--", "si", tmpFile],
-      { cwd: root, encoding: "utf8" },
-    ).trim();
+    return runCli(["si", tmpFile]).trim();
   } finally {
     fs.rmSync(tmpFile, { force: true });
   }
 }
+
+if (!runJsonIr) {
+  // =========================================================================
+  // SNAPAI DSL v5.5 MODE (verbatim 767-line prompt + validator self-correction + v3.4 SI compiler)
+  // =========================================================================
+  const systemPrompt = runCli(["prompt"]);
+  const correctionTpl = runCli(["correction-prompt"]);
+  const fixtureName = "snapai_v55_bench_notes.json";
+  const items = JSON.parse(
+    fs.readFileSync(path.join(root, "fixtures", fixtureName), "utf8"),
+  );
+
+  let passedFirst = 0;
+  let passedLoop = 0;
+
+  for (const item of items) {
+    let dsl = await chat([
+      { role: "system", content: systemPrompt },
+      { role: "user", content: item.notes },
+    ]);
+
+    let report = validateFile(dsl, "dsl");
+    let attempts = 0;
+
+    while (!report.valid && attempts < 2) {
+      attempts += 1;
+      const issueLines = (report.issues || [])
+        .map((i) => `- [${i.section || "DSL"}] ${(i.severity || "ERROR").toUpperCase()}: ${i.message}${i.detail ? ` (${i.detail})` : ""}`)
+        .join("\n");
+      const corrMsg = correctionTpl
+        .replace("{protocol}", item.notes)
+        .replace("{dsl}", dsl)
+        .replace("{issues}", issueLines);
+      dsl = await chat([
+        { role: "system", content: systemPrompt },
+        { role: "user", content: corrMsg },
+      ]);
+      report = validateFile(dsl, "dsl");
+    }
+
+    if (report.valid) {
+      if (attempts === 0) passedFirst += 1;
+      passedLoop += 1;
+      const warnCount = (report.issues || []).filter((i) => i.severity === "warning").length;
+      console.log(
+        `[PASS ${attempts === 0 ? "1-shot" : `corrected in ${attempts}`}${warnCount ? `, ${warnCount} warn` : ""}] ${item.id}`,
+      );
+      if (showDsl) {
+        console.log("--- DSL ---\n" + dsl.trim());
+      }
+      if (emitSi) {
+        console.log("--- SI ---\n" + compileSiFile(dsl, "dsl") + "\n");
+      }
+    } else {
+      console.log(`[FAIL] ${item.id}`);
+      console.log(JSON.stringify(report.issues, null, 2));
+    }
+  }
+
+  console.log(
+    `\nLive SnapAI DSL v5.5 Summary (${model}, ${fixtureName}): 1-shot ${passedFirst}/${items.length}, with self-correction ${passedLoop}/${items.length}`,
+  );
+  if (passedLoop < items.length) {
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+// ===========================================================================
+// PROTOCOL IR JSON SCHEMA MODE (--json-ir / --messy)
+// ===========================================================================
+const fixtureName = runMessy ? "messy_bench_notes.json" : "procedures.json";
+const items = JSON.parse(
+  fs.readFileSync(path.join(root, "fixtures", fixtureName), "utf8"),
+);
+const schema = JSON.parse(runCli(["schema"]));
+const schemaFormat = {
+  type: "json_schema",
+  json_schema: { name: "protocol_ir", strict: false, schema },
+};
 
 const sys = runMessy
   ? "Extract a ProtocolIr JSON faithfully matching the schema from messy chemistry bench notes. Convert units to mg/mL/mmol/C/min, expand shorthand (EA=etoac, BnOH=benzyl alcohol, PhCHO=benzaldehyde, o/n=720min, rt=23C), and faithfully preserve reported values even if chemically suspicious (do NOT fabricate numbers to hide errors)."
@@ -134,12 +205,12 @@ let invalidCaught = 0;
 for (const item of items) {
   const expectValid = item.expect_valid !== false;
   const inputText = item.notes || item.freeform_text;
-  const raw = await chatJson(
+  const raw = await chat(
     [
       { role: "system", content: sys },
       { role: "user", content: inputText },
     ],
-    true,
+    schemaFormat,
   );
 
   let ir;
@@ -152,7 +223,7 @@ for (const item of items) {
     continue;
   }
 
-  let report = validateJsonIr(ir);
+  let report = validateFile(JSON.stringify(ir, null, 2), "json");
   if (!expectValid) {
     invalidItems += 1;
     if (!report.valid) {
@@ -171,11 +242,11 @@ for (const item of items) {
     singleShotPass += 1;
     criticLoopPass += 1;
     console.log(`[PASS 1-shot] ${item.id}`);
-    if (emitSi) console.log(`  SI: ${compileSi(ir)}`);
+    if (emitSi) console.log(`  SI: ${compileSiFile(JSON.stringify(ir, null, 2), "json")}`);
     continue;
   }
 
-  const repairedRaw = await chatJson(
+  const repairedRaw = await chat(
     [
       { role: "system", content: sys },
       { role: "user", content: inputText },
@@ -187,15 +258,15 @@ for (const item of items) {
           JSON.stringify(report.issues, null, 2),
       },
     ],
-    true,
+    schemaFormat,
   );
   try {
     const repaired = JSON.parse(repairedRaw);
-    report = validateJsonIr(repaired);
+    report = validateFile(JSON.stringify(repaired, null, 2), "json");
     if (report.valid) {
       criticLoopPass += 1;
       console.log(`[PASS w/ critic] ${item.id}`);
-      if (emitSi) console.log(`  SI: ${compileSi(repaired)}`);
+      if (emitSi) console.log(`  SI: ${compileSiFile(JSON.stringify(repaired, null, 2), "json")}`);
     } else {
       console.log(`[FAIL w/ critic] ${item.id}: ${report.issues.map((i) => i.code).join(", ")}`);
     }

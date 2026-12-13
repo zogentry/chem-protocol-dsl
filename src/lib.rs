@@ -10,6 +10,7 @@ pub mod dsl;
 pub mod eval;
 pub mod ir;
 pub mod si;
+pub mod snapai;
 pub mod units;
 pub mod validator;
 
@@ -29,6 +30,13 @@ pub use ir::{
     PROTOCOL_SECTION_ORDER, SCHEMA_VERSION,
 };
 pub use si::render_si_prose;
+pub use snapai::{
+    build_correction_prompt, clean_dsl_response, decode_dsl, decode_dsl_with_table, format_issues,
+    is_snapai_dsl, parse_dsl as parse_snapai_dsl, rehydrate_prose, snapai_to_protocol_ir,
+    validate_dsl as validate_snapai_dsl, validate_dsl_with_chemistry, validate_partial_dsl,
+    DecoderOptions, DslIssueSeverity, DslValidationIssue, DslValidationResult, ParsedDsl,
+    ReagentTableEntry, ValidatorOptions, CORRECTION_PROMPT, DSL_SYSTEM_PROMPT_V55,
+};
 pub use units::{
     ConversionError, DensityGPerMl, Equivalence, MassMg, MolarMassGPerMol, MolarityM, MolesMmol,
     Percent, Quantity, TemperatureC, VolumeMl,

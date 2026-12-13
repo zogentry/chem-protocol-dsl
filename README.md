@@ -4,107 +4,90 @@
 
 Unconstrained LLM extraction routinely emits syntactically valid JSON containing physically impossible chemistry—yields over 100%, mismatched masses vs. millimoles, contradictory equivalences, hallucinated CAS checksums, or unsealed reactions heated past their solvent's boiling point. `chem-protocol-dsl` pairs a strongly typed Intermediate Representation (`ProtocolIr`) and lossless canonical `.dsl` syntax with a deterministic stoichiometry/thermodynamics validator ("semantic Zod") and a deterministic ACS/JACS Supporting Information (SI) prose compiler.
 
-## Use With Any Fresh LLM (Exposed Prompt)
+## Use With Any Fresh LLM (Exposed SnapAI DSL v5.5 Prompt)
 
-Point any LLM or agent directly at **[`prompts/extract-protocol-dsl.md`](prompts/extract-protocol-dsl.md)** (or run `cargo run --bin chem-protocol-dsl -- prompt`). It gives the model the exact `.dsl` grammar, unit normalization rules, and faithfulness constraints so it emits machine-checkable chemistry procedures you can immediately `validate` and compile to SI prose (`si`).
+Point any LLM or agent directly at **[`prompts/extract-protocol-dsl.md`](prompts/extract-protocol-dsl.md)** (or raw **[`prompts/snapai-dsl-v5.5.txt`](prompts/snapai-dsl-v5.5.txt)** via `cargo run --bin chem-protocol-dsl -- prompt`). It includes the complete **767-line SnapAI DSL v5.5** specification:
+
+- **Formal BNF grammar + 31 core rules + 13 worked examples + 24-item self-check checklist**
+- **Photochemistry & specialized glassware:** `hv-blue`, `hv-green`, `hv-365nm`, `hv-400nm_sparge-O2_stir60` (concurrent singlet $\text{O}_2$ sparge), stackable descriptors (`long-quartz-tube`, `~rbf-250ml-/water/_(n2)`), freeze-pump-thaw (`fpt-3`), gas balloons (`H2-balloon`), Parr/bomb/autoclave high-pressure (`H2-50psi-80C`), and microwave (`_microwave150_stir30`)
+- **Simultaneous (`+`) vs. sequential (`|`) phase algebra**, temperature inheritance (`cool-to--78` vs `_temp0`), stock solutions (`[R2-THF-2.0M]_dropwise15_stir30`), telescoped multi-step `REACTION_`/`WORKUP_` blocks, azeotropic drying (`conc-azeotrope-toluene-40C-x3`), eluent additives (`[hex-0.5%NEt3]/EtOAc-10%`), pH endpoints (`_until-"pH2"`), and vacuum distillation (`distill-vacuum-bp78-80`)
+- **Validator self-correction prompt** ([`prompts/correction-prompt.txt`](prompts/correction-prompt.txt) / `chem-protocol-dsl correction-prompt`)
 
 ## Architecture
 
 ```text
   Free-form bench notes / literature prose / LLM output
          │
-         ├──► prompts/extract-protocol-dsl.md  (reusable LLM prompt + grammar)
-         ├──► decode_freeform() / parse_dsl() / serde_json (Draft 2020-12 schema)
-         ▼
-    [ ProtocolIr ]  ──► Typed units (MassMg, VolumeMl, MolesMmol, TemperatureC, Percent)
+         ├──► prompts/snapai-dsl-v5.5.txt      (767-line SnapAI DSL v5.5 LLM prompt)
+         ├──► snapai::parse_dsl()              (REAGENTS: / SETUP_ / REACTION_ / WORKUP_ / PURIFICATION_)
+         ├──► snapai::validate_dsl_with_chemistry()
+         │      • Full v5.5 grammar, vessel, photochem, stock-solution, workup & purification checks
+         │      • Bridges to ProtocolIr for 44-solvent boiling-point, yield & stoichiometry checks
          │
-         ├──► validate_protocol() ──► 15 deterministic chemistry checks:
-         │      • Mass / MW / mmol & volume × molarity reconciliation (<= 5% tol)
-         │      • Relative equivalences against limiting substrate
-         │      • Yield % in [0, 100] & isolated mass <= theoretical yield
-         │      • CAS Registry Number modulo-10 checksum + formula MW audit
-         │      • 44-solvent atmospheric boiling-point guard & @reagent ref integrity
-         │
-         ├──► FAIL ─► format_llm_feedback() ─► Critic repair loop (JSONPath + fix hint)
-         └──► PASS ─► encode_dsl() / render_si_prose() / render_markdown() ─► SI prose & ELN table
+         ├──► FAIL ─► build_correction_prompt() ─► LLM self-correction loop (up to 2 passes)
+         └──► PASS ─► snapai::decode_dsl_with_table() ─► Thesis/SI-calibrated ACS/JACS prose
+                                                       (phase detection, T2 stock-solution merging,
+                                                        Oxford comma, Unicode subscripts & minus signs)
 ```
+
+*(The crate also includes the typed `ProtocolIr` Draft 2020-12 JSON Schema, `@version` canonical `.dsl`, 15 deterministic stoichiometry/CAS/thermodynamic checks, and offline eval harness.)*
 
 ## 30-Second Quickstart
 
 All core tests, fixtures, and offline benchmarks run **100% offline with zero API keys**:
 
 ```bash
-# Run offline unit, round-trip, and evaluation tests
+# Run all offline Rust unit, SnapAI DSL v5.5, round-trip, and evaluation tests
 cargo test --locked
 
-# Print the reusable LLM prompt + DSL grammar guide for any fresh model/agent
+# Print the full 767-line SnapAI DSL v5.5 system prompt for any fresh LLM or agent
 cargo run --locked --bin chem-protocol-dsl -- prompt
 
-# Run the offline comparison benchmark (Raw LLM vs. Structured JSON vs. DSL + Critic)
-cargo run --locked --bin chem-protocol-eval -- --verify-fixtures
+# Print the validator self-correction prompt
+cargo run --locked --bin chem-protocol-dsl -- correction-prompt
 
-# Validate a canonical procedure DSL file (exits 0)
+# Validate a SnapAI DSL v5.5 or canonical .dsl / JSON IR file (exits 0 on valid, 1 on errors)
 cargo run --locked --bin chem-protocol-dsl -- validate fixtures/suzuki_coupling.dsl
 
 # Run the semantic critic against an intentionally flawed procedure (exits 1)
 cargo run --locked --bin chem-protocol-dsl -- validate fixtures/invalid_over_yield.dsl
 
-# Compile a validated .dsl or JSON IR into ACS/JACS Supporting Information (SI) prose
+# Compile a validated SnapAI DSL v5.5 or ProtocolIr file into ACS/JACS SI prose
 cargo run --locked --bin chem-protocol-dsl -- si fixtures/suzuki_coupling.dsl
 
-# Decode prose or .dsl -> typed ProtocolIr JSON, encode JSON -> .dsl, or render Markdown
-cargo run --locked --bin chem-protocol-dsl -- decode fixtures/suzuki_coupling.dsl
-cargo run --locked --bin chem-protocol-dsl -- markdown fixtures/suzuki_coupling.dsl
+# Run the offline comparison benchmark (Raw LLM vs. Structured JSON vs. DSL + Critic)
+cargo run --locked --bin chem-protocol-eval -- --verify-fixtures
 
-# Export the Draft 2020-12 JSON Schema for structured LLM decoding
-cargo run --locked --bin chem-protocol-dsl -- schema
+# Opt-in live LLM evaluation (SnapAI DSL v5.5 + validator self-correction + SI compiler)
+XAI_API_KEY=... node scripts/eval-live-llm.mjs --show-dsl --emit-si
 ```
 
-## End-to-End Example: Messy Bench Notes → Canonical `.dsl` → SI Prose
+## End-to-End Example: Photochemistry Bench Notes → SnapAI DSL v5.5 → SI Prose
 
-**1. Messy bench-shorthand input (`fixtures/messy_bench_notes.json`):**
+**1. Bench notes (`fixtures/snapai_v55_bench_notes.json`):**
 
-> `25mL rbf under N2: 4-Br-anisole 187mg (1mmol) + PhB(OH)2 146mg (1.2eq) + K2CO3 346mg (2.5eq) + 5mol% Pd(PPh3)4 (58mg) in 5mL dioxane. 80C 2h -> TLC done. cooled, aq NH4Cl, ext EA x3, Na2SO4, rotovap, flash col -> 166mg white solid (90%)`
+> `Dissolved 2,3-dimethyl-2-butene (252 mg, 3.0 mmol, 1.00 equiv) and Rose Bengal (30 mg, 0.03 mmol, 0.01 equiv) in hexanes (15 mL, 0.2 M) inside a long quartz tube fitted with a rubber septum. Sparged with N2, cooled to -78 C, then irradiated with a 400 nm LED while sparging with O2 for 1 h (monitored by TLC). Loaded the crude reaction mixture directly onto a silica gel column and eluted with 10-25% Et2O/hexanes to give the allylic hydroperoxide (278 mg, 80%) as a white foam.`
 
-**2. Validated Canonical `.dsl` (`encode`):**
+**2. Validated SnapAI DSL v5.5 (`validate`):**
 
-```dsl
-# Suzuki coupling of 4-bromoanisole with phenylboronic acid
-@version 1.0.0
-@vessel "25mL rbf"
-@conditions temp=80C duration=120min atmosphere=nitrogen solvent=dioxane
+```text
+REAGENTS:
+PRODUCT = allylic hydroperoxide (278 mg, 80%)
+R1 = 2,3-dimethyl-2-butene (252 mg, 3.0 mmol, 1.00 equiv)
+R2 = Rose Bengal (30 mg, 0.03 mmol, 0.01 equiv)
+solv1 = hexanes (15 mL, 0.2 M)
 
-@reagent Br-anisole name=4-bromoanisole role=starting equiv=1 mass=187mg mmol=1 limiting=true
-@reagent PhB_OH_2 name="phenylboronic acid" role=reagent equiv=1.2 mass=146mg mmol=1.2
-@reagent K2CO3 name="potassium carbonate" role=reagent equiv=2.5 mass=346mg mmol=2.5
-@reagent Pd_PPh3_4 name=Pd(PPh3)4 role=catalyst equiv=0.05 mass=58mg mmol=0.05
-@reagent dioxane name=dioxane role=solvent volume=5mL
-
-[Setup]
-charge :: "25mL rbf under N2"
-
-[Reaction]
-stir temp=80C duration=120min :: "TLC done"
-
-[Workup]
-cool temp=23C
-quench :: "aq NH4Cl"
-extract solvent=EA :: "EA x3"
-dry :: "Na2SO4"
-concentrate :: "rotovap"
-
-[Purification]
-purify :: "flash col"
-isolate :: "166mg white solid (90%)"
-
-@yield mass=166mg pct=90
+SETUP_long-quartz-tube|rubber-septum|sparge-n2|=TLC;
+REACTION_solv1+R1+R2_roomtemp | cool-to--78 | hv-400nm_sparge-O2_stir60;
+WORKUP_none;
+PURIFICATION_load-direct|Et2O/hex-10to25%|product-white-foam
 ```
 
-**3. Compiled ACS / JACS Supporting Information (SI) Prose (`si` — 100% deterministic from validated IR):**
+**3. Compiled ACS / JACS Supporting Information (SI) Prose (`si` — 100% deterministic Rust compiler):**
 
-> **Suzuki coupling of 4-bromoanisole with phenylboronic acid.** A 25 mL round-bottom flask under a nitrogen atmosphere was charged with 4-bromoanisole (187 mg, 1 mmol, 1 equiv), phenylboronic acid (146 mg, 1.2 mmol, 1.2 equiv), potassium carbonate (346 mg, 2.5 mmol, 2.5 equiv), and Pd(PPh3)4 (58 mg, 0.05 mmol, 0.05 equiv) in 1,4-dioxane (5 mL). The resulting mixture was heated at 80 °C for 2 h until TLC indicated complete consumption of starting material. After cooling to room temperature, the reaction mixture was quenched with saturated aqueous NH4Cl, extracted with EtOAc (3×), dried over anhydrous Na2SO4, and concentrated under reduced pressure. Purification by flash column chromatography on silica gel afforded the title compound (166 mg, 90% yield) as a white solid.
+> To a long quartz test tube equipped with a stir bar and a rubber septum was added 2,3-dimethyl-2-butene (252 mg, 3.00 mmol, 1.00 Eq.) followed by hexanes (15 mL, 0.2 M). Rose Bengal (30 mg, 0.03 mmol, 0.01 Eq.) was added at room temperature. The solution was sparged with N₂. The reaction mixture was cooled to −78 °C. The reaction mixture was irradiated with 400 nm light while sparging with O₂ for 1 h. The crude mixture was loaded directly onto a silica gel column and eluted with 10–25% Et₂O/hexanes affording allylic hydroperoxide (278 mg, 80% yield) as a white foam.
 
-*(Run `markdown` instead if you want a notebook stoichiometry table + numbered `Setup` / `Reaction` / `Workup` / `Purification` checklist.)*
+*(Run `decode` to bridge SnapAI DSL v5.5 into typed `ProtocolIr` JSON, or `markdown` for a notebook stoichiometry table.)*
 
 ## Semantic Critic Output (`validate --json` / `format_llm_feedback`)
 
