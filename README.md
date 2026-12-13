@@ -21,6 +21,8 @@ Point any LLM or agent directly at **[`prompts/extract-protocol-dsl.md`](prompts
 
 ## Architecture
 
+See [DESIGN.md](DESIGN.md) for the compiler pipeline, dual-IR design, and semantic-critic philosophy.
+
 ```text
   Free-form bench notes / literature prose / LLM output
          │
