@@ -1,6 +1,6 @@
 # Protocol DSL v5.5 — LLM System Prompt & Validator Self-Correction Loop
 
-Copy this prompt into any LLM or coding agent to convert free-form bench notes, ELN scribbles, or literature procedures (including photochemistry, high-pressure hydrogenation, microwave synthesis, cryogenic organometallics, and telescoped multi-step protocols) into canonical **Protocol DSL v5.5**, validate it deterministically (`chem-protocol-dsl validate`), and compile it into thesis/SI-quality ACS/JACS experimental prose (`chem-protocol-dsl si`).
+Copy this prompt into any LLM or coding agent to turn hasty bench notes, ELN scribbles, or rough non-native drafts—including wet-lab setup details like glassware, air-free sparging, freeze-pump-thaw degassing, photochemistry, high-pressure reactors, microwave synthesis, and telescoped steps—into canonical **Protocol DSL v5.5**, validate chemistry deterministically (`chem-protocol-dsl validate`), and compile directly into publication-ready ACS/JACS SI prose (`chem-protocol-dsl si`).
 
 ---
 
