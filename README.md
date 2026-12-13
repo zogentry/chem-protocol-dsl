@@ -239,6 +239,10 @@ LLM_API_KEY=... LLM_BASE_URL=https://api.openai.com/v1 LLM_MODEL=gpt-4o-mini \
   node scripts/eval-live-llm.mjs --show-dsl --emit-si --require-key
 ```
 
+## Contributing
+
+Read [AGENTS.md](AGENTS.md) and [DESIGN.md](DESIGN.md) for architecture rules, PR conventions ([`.agents/skills/`](.agents/skills)), and offline verification steps. You can also opt into the local pre-commit check with `git config core.hooksPath .githooks`.
+
 ## License
 
 [MIT](LICENSE)

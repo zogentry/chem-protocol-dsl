@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "[pre-commit] Checking rustfmt..."
+cargo fmt --all -- --check
+
+echo "[pre-commit] Running Rust clippy..."
+cargo clippy --all-targets -- -D warnings
+
+bad_svgs="$(git diff --cached --name-only --diff-filter=AM | grep -E '^docs/figures/.*\.svg$' || true)"
+if [ -n "$bad_svgs" ]; then
+  echo "[pre-commit] ERROR: Commit PNGs (not SVGs) under docs/figures/:"
+  echo "$bad_svgs"
+  exit 1
+fi
