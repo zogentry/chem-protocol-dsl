@@ -734,3 +734,638 @@ PURIFICATION_none";
         "issues: {rendered}"
     );
 }
+
+#[test]
+fn duration_24hr_and_multiday_never_collapse_to_overnight() {
+    use chem_protocol_dsl::protocol_dsl::phrases::format_minutes;
+
+    assert_eq!(format_minutes(1440), "24 h");
+    assert_eq!(format_minutes(2880), "48 h");
+
+    let base_reagents =
+        "REAGENTS:\nPRODUCT = product\nR1 = substrate\nR2 = reagent\nsolv1 = DMF\n\nSETUP_rbf;\n";
+    let tail = "\nWORKUP_none;\nPURIFICATION_none";
+
+    let dsl_24h = format!("{base_reagents}REACTION_solv1+R1_temp80_stir24hr;{tail}");
+    let prose_24h = decode_dsl_with_table(&dsl_24h, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        prose_24h.contains("stirred for 24 h.") && !prose_24h.contains("overnight"),
+        "24hr must not collapse to overnight: {prose_24h}"
+    );
+
+    let dsl_3days = format!("{base_reagents}REACTION_solv1+R1_temp80_stir3days;{tail}");
+    let prose_3days = decode_dsl_with_table(&dsl_3days, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        prose_3days.contains("stirred for 3 days.") && !prose_3days.contains("for overnight"),
+        "3days must not collapse to for overnight: {prose_3days}"
+    );
+
+    let dsl_48h = format!("{base_reagents}REACTION_solv1+R1_temp80 | R2_stir48hr;{tail}");
+    let prose_48h = decode_dsl_with_table(&dsl_48h, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        prose_48h.contains("stirred for 48 h.") && !prose_48h.contains("overnight"),
+        "48hr must not collapse to overnight: {prose_48h}"
+    );
+
+    let dsl_1day_frac =
+        format!("{base_reagents}REACTION_solv1+R1_temp80 | R2_stir1day | R2_stir1.5hr;{tail}");
+    let prose_1day_frac =
+        decode_dsl_with_table(&dsl_1day_frac, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        prose_1day_frac.contains("stirred for 1 day."),
+        "1day failed: {prose_1day_frac}"
+    );
+    assert!(
+        prose_1day_frac.contains("stirred for 1 h 30 min."),
+        "1.5hr failed: {prose_1day_frac}"
+    );
+}
+
+#[test]
+fn first_phase_preserves_inline_cooling_delivery_endpoints_crude_and_sonication() {
+    let oz_dsl = "\
+REAGENTS:
+PRODUCT = nonanal
+R1 = 1-Decene (1.40 g, 10.0 mmol, 1.00 equiv)
+solv1 = DCM
+solv2 = MeOH
+
+SETUP_vessel|sparge-O3|=TLC;
+REACTION_solv1/solv2+R1_cool-to--78 | sparge-O3_until-\"persistent blue color\";
+WORKUP_conc;
+PURIFICATION_none";
+    let oz_prose = decode_dsl_with_table(oz_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        oz_prose.contains("cooled to \u{2212}78 \u{00B0}C"),
+        "inline cool-to--78 dropped in first phase: {oz_prose}"
+    );
+
+    let son_dsl = "\
+REAGENTS:
+PRODUCT = product
+R1 = substrate
+solv1 = THF
+
+SETUP_rbf;
+REACTION_solv1+R1_sonicate-until-dissolved;
+WORKUP_none;
+PURIFICATION_none";
+    let son_prose = decode_dsl_with_table(son_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        son_prose.contains("sonicated until dissolved") && !son_prose.contains("until homogeneous"),
+        "sonicate-until-dissolved should keep dissolved endpoint: {son_prose}"
+    );
+
+    let ep_dsl = "\
+REAGENTS:
+PRODUCT = product
+R1 = substrate
+solv1 = THF
+
+SETUP_rbf;
+REACTION_solv1+R1_roomtemp_until-complete;
+WORKUP_none;
+PURIFICATION_none";
+    let ep_prose = decode_dsl_with_table(ep_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        ep_prose.contains("until complete"),
+        "first phase _until-complete dropped: {ep_prose}"
+    );
+
+    let crude_dsl = "\
+REAGENTS:
+PRODUCT = product
+solv1 = THF (10 mL)
+
+SETUP_rbf;
+REACTION_solv1+crude_roomtemp;
+WORKUP_none;
+PURIFICATION_none";
+    let crude_prose = decode_dsl_with_table(crude_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        crude_prose.contains("crude material"),
+        "first phase crude dropped: {crude_prose}"
+    );
+
+    let seq_dsl = "\
+REAGENTS:
+PRODUCT = product
+R1 = substrate
+R2 = acid
+R3 = catalyst
+solv1 = THF (10 mL)
+solv2 = MeOH (20 mL)
+
+SETUP_rbf;
+REACTION_solv1+R1 | R2_add-dropwise_until-\"pH11\" | R3_sonicate15 | _temp0_stir30 | solv2_dropwise;
+WORKUP_none;
+PURIFICATION_none";
+    let seq_prose = decode_dsl_with_table(seq_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        seq_prose.contains("dropwise"),
+        "add-dropwise dropped: {seq_prose}"
+    );
+    assert!(
+        seq_prose.contains("until pH 11"),
+        "_until-\"pH11\" dropped: {seq_prose}"
+    );
+    assert!(
+        seq_prose.contains("sonicated for 15 min"),
+        "_sonicate15 dropped: {seq_prose}"
+    );
+    assert!(
+        seq_prose.contains("stirred at 0 \u{00B0}C for 30 min"),
+        "_temp0_stir30 dropped: {seq_prose}"
+    );
+    assert!(
+        seq_prose.contains("MeOH (20 mL) was added dropwise"),
+        "sequential solv2 amount dropped: {seq_prose}"
+    );
+}
+
+#[test]
+fn stock_solution_handles_hyphenated_solvents_temp_and_endpoints() {
+    let dsl = "\
+REAGENTS:
+PRODUCT = product
+R1 = substrate (1.0 g)
+R2 = KOtBu (1.1 g)
+solv1 = THF (20 mL)
+
+SETUP_rbf_(n2);
+REACTION_solv1+R1 | [R2-t-BuOH-1.0M]_temp-78_dropwise15_stir30 | [R2-1,4-dioxane-0.5M]_dropwise | [R2-2-MeTHF-2.0M]_until-complete;
+WORKUP_none;
+PURIFICATION_none";
+    let prose = decode_dsl_with_table(dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        prose.contains("1.0M in t-BuOH") && !prose.contains("BuOH in t"),
+        "t-BuOH mangled: {prose}"
+    );
+    assert!(
+        prose.contains("at \u{2212}78 \u{00B0}C"),
+        "stock _temp-78 dropped: {prose}"
+    );
+    assert!(
+        prose.contains("dropwise over 15 min"),
+        "stock dropwise15 dropped: {prose}"
+    );
+    assert!(
+        prose.contains("stirred for 30 min"),
+        "stock stir30 dropped: {prose}"
+    );
+    assert!(
+        prose.contains("0.5M in 1,4-dioxane"),
+        "1,4-dioxane mangled: {prose}"
+    );
+    assert!(
+        prose.contains("2.0M in 2-MeTHF"),
+        "2-MeTHF mangled: {prose}"
+    );
+    assert!(
+        prose.contains("until complete"),
+        "stock _until-complete dropped: {prose}"
+    );
+
+    let multi_dsl = "\
+REAGENTS:
+PRODUCT = product
+R1 = substrate
+R2 = n-BuLi
+solv1 = THF
+
+SETUP_rbf_(n2);
+REACTION_solv1_temp-78 | R1+[R2-THF-1.0M];
+WORKUP_none;
+PURIFICATION_none";
+    let multi_prose = decode_dsl_with_table(multi_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        multi_prose.contains("1.0M in THF") && !multi_prose.contains("[R2-THF-1.0M]"),
+        "stock inside R1+combo passed raw bracket: {multi_prose}"
+    );
+}
+
+#[test]
+fn workup_preserves_chronological_order_and_all_valid_tokens() {
+    let order_dsl = "\
+REAGENTS:
+PRODUCT = clean compound
+R1 = substrate
+solv1 = EtOAc
+
+SETUP_rbf;
+REACTION_solv1+R1_roomtemp;
+WORKUP_extract-EtOAc-x3|wash-brine|dry-Na2SO4|filter|conc|treat-charcoal|filter|conc;
+PURIFICATION_none";
+    let order_prose = decode_dsl_with_table(order_dsl, &[], &DecoderOptions::default()).unwrap();
+    let idx_ext = order_prose.find("extracted with EtOAc").unwrap();
+    let idx_wash = order_prose.find("washed with brine").unwrap();
+    let idx_dry = order_prose.find("dried over Na\u{2082}SO\u{2084}").unwrap();
+    let idx_charcoal = order_prose.find("activated charcoal").unwrap();
+    let second_part = &order_prose[idx_charcoal..];
+    assert!(
+        idx_ext < idx_wash && idx_wash < idx_dry && idx_dry < idx_charcoal,
+        "workup order scrambled: {order_prose}"
+    );
+    assert!(
+        second_part.contains("filtered") && second_part.contains("concentrated"),
+        "missing filter/conc after charcoal: {order_prose}"
+    );
+    assert!(
+        !order_prose.contains("concentrated, filtered, and concentrated"),
+        "charcoal/conc scrambled together: {order_prose}"
+    );
+
+    let tokens_dsl = "\
+REAGENTS:
+PRODUCT = clean compound
+R1 = substrate
+R2 = aqueous NaOH (5 mL, 10%)
+solv1 = EtOAc
+
+SETUP_rbf;
+REACTION_solv1+R1_roomtemp;
+WORKUP_conc-40C|pHAdj-2|saltNaCl|triturate-Et2O|precipitate-hex;
+PURIFICATION_none";
+    let tokens_prose = decode_dsl_with_table(tokens_dsl, &[], &DecoderOptions::default()).unwrap();
+    for expected in [
+        "concentrated at 40 \u{00B0}C",
+        "adjusted to pH 2",
+        "saturated with solid NaCl",
+        "triturated with Et\u{2082}O",
+        "precipitated from hexanes",
+    ] {
+        assert!(
+            tokens_prose.contains(expected),
+            "missing '{expected}' in: {tokens_prose}"
+        );
+    }
+
+    let part_dsl = "\
+REAGENTS:
+PRODUCT = clean compound
+R1 = substrate
+R2 = additive (100 mg, 1.0 mmol)
+solv1 = EtOAc
+
+SETUP_rbf;
+REACTION_solv1+R1_roomtemp;
+WORKUP_partition-sat-NH4Cl-EtOAc|treat-R2_stir30|quench-3MHCl|wash-0.5MNaOH;
+PURIFICATION_none";
+    let part_prose = decode_dsl_with_table(part_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        part_prose.contains("partitioned between sat. aq. NH\u{2084}Cl and EtOAc.")
+            && !part_prose.contains("between sat and EtOAc"),
+        "partition hyphen bug: {part_prose}"
+    );
+    assert!(
+        part_prose.contains("additive (100 mg, 1.00 mmol)")
+            && part_prose.contains("stirred for 30 min"),
+        "treat-R2 amount/stir bug: {part_prose}"
+    );
+    assert!(
+        part_prose.contains("3 M aq. HCl"),
+        "3MHCl expansion failed: {part_prose}"
+    );
+    assert!(
+        part_prose.contains("0.5 M aq. NaOH"),
+        "0.5MNaOH expansion failed: {part_prose}"
+    );
+}
+
+#[test]
+fn purification_handles_all_validated_methods_loadings_distillation_bp_and_articles() {
+    let cases = [
+        (
+            "PURIFICATION_ptlc-silica|EtOAc/hex-20%|product-off-white-solid",
+            "preparative TLC",
+            "20% EtOAc/hexanes",
+            "as an off-white solid",
+        ),
+        (
+            "PURIFICATION_prepHPLC|MeCN/H2O-10to90%|product-orange-oil",
+            "preparative HPLC",
+            "10\u{2013}90% MeCN/H\u{2082}O",
+            "as an orange oil",
+        ),
+        (
+            "PURIFICATION_cc-silica|EtOAc/hex-10%|product-oil",
+            "column chromatography",
+            "10% EtOAc/hexanes",
+            "as an oil",
+        ),
+        (
+            "PURIFICATION_gravity-silica|EtOAc/hex-10%|product-white-solid",
+            "gravity column chromatography",
+            "10% EtOAc/hexanes",
+            "as a white solid",
+        ),
+    ];
+
+    for (purif_line, exp_method, exp_eluent, exp_app) in cases {
+        let dsl = format!(
+            "REAGENTS:\nPRODUCT = target\nR1 = sub\nsolv1 = THF\n\nSETUP_rbf;\nREACTION_solv1+R1_roomtemp;\nWORKUP_conc;\n{purif_line}"
+        );
+        let val = validate_compact_dsl(&dsl, ValidatorOptions::default()).unwrap();
+        assert!(val.valid, "issues: {}", format_issues(&val.issues));
+        let prose = decode_dsl_with_table(&dsl, &[], &DecoderOptions::default()).unwrap();
+        assert!(prose.contains(exp_method), "missing {exp_method}: {prose}");
+        assert!(prose.contains(exp_eluent), "missing {exp_eluent}: {prose}");
+        assert!(prose.contains(exp_app), "missing {exp_app}: {prose}");
+        assert!(!prose.contains(". ("), "malformed leading paren: {prose}");
+    }
+
+    let load_dry_dsl = "REAGENTS:\nPRODUCT = target\nR1 = sub\nsolv1 = THF\n\nSETUP_rbf;\nREACTION_solv1+R1_roomtemp;\nWORKUP_conc;\nPURIFICATION_load-dry|flash-normal|EtOAc/hex-10%|product-white-solid";
+    let load_dry = decode_dsl_with_table(load_dry_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        load_dry.contains("dry-loaded"),
+        "load-dry missing: {load_dry}"
+    );
+
+    let load_dcm_dsl = "REAGENTS:\nPRODUCT = target\nR1 = sub\nsolv1 = THF\n\nSETUP_rbf;\nREACTION_solv1+R1_roomtemp;\nWORKUP_conc;\nPURIFICATION_load-DCM|flash-normal|EtOAc/hex-10%|product-white-solid";
+    let load_dcm = decode_dsl_with_table(load_dcm_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        load_dcm.contains("in CH\u{2082}Cl\u{2082}"),
+        "load-DCM missing: {load_dcm}"
+    );
+
+    let load_direct_no_method = "REAGENTS:\nPRODUCT = target\nR1 = sub\nsolv1 = THF\n\nSETUP_rbf;\nREACTION_solv1+R1_roomtemp;\nWORKUP_none;\nPURIFICATION_load-direct|EtOAc/hex-10to25%";
+    let direct_prose =
+        decode_dsl_with_table(load_direct_no_method, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        direct_prose.contains("loaded directly")
+            && direct_prose.contains("10\u{2013}25% EtOAc/hexanes"),
+        "load-direct without product- dropped purification: {direct_prose}"
+    );
+
+    let eluent_only = "REAGENTS:\nPRODUCT = target\nR1 = sub\nsolv1 = THF\n\nSETUP_rbf;\nREACTION_solv1+R1_roomtemp;\nWORKUP_conc;\nPURIFICATION_EtOAc/hex-10to25%|product-white-solid";
+    let eluent_prose = decode_dsl_with_table(eluent_only, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        eluent_prose.contains("column chromatography (10\u{2013}25% EtOAc/hexanes)"),
+        "eluent-only purification missing method lead-in: {eluent_prose}"
+    );
+
+    let distill_mmhg = "REAGENTS:\nPRODUCT = distillate\nR1 = sub\nsolv1 = neat\n\nSETUP_rbf;\nREACTION_solv1+R1_roomtemp;\nWORKUP_none;\nPURIFICATION_distill-vacuum-45C-10mmHg|product-colorless-liquid";
+    let distill_prose =
+        decode_dsl_with_table(distill_mmhg, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        distill_prose.contains("vacuum distillation (bp 45 \u{00B0}C, 10 mmHg)"),
+        "distill mmHg failed: {distill_prose}"
+    );
+
+    let telescope_dsl = "REAGENTS:\nPRODUCT = crude intermediate\nR1 = sub\nsolv1 = THF\n\nSETUP_rbf;\nREACTION_solv1+R1_roomtemp;\nWORKUP_conc;\nPURIFICATION_telescope-next";
+    let tele_prose = decode_dsl_with_table(telescope_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        tele_prose.contains("carried forward directly"),
+        "telescope-next dropped: {tele_prose}"
+    );
+}
+
+#[test]
+fn setup_handles_all_validated_vessels_closures_degassing_articles_and_step2_context() {
+    for (vessel, expected_article) in [
+        ("autoclave", "an autoclave"),
+        ("NMRtube", "an NMR tube"),
+        ("erlenmeyer", "an Erlenmeyer flask"),
+        ("pressure-flask", "a pressure flask"),
+    ] {
+        let dsl = format!(
+            "REAGENTS:\nPRODUCT = p\nR1 = a\nsolv1 = THF\n\nSETUP_{vessel};\nREACTION_solv1+R1_roomtemp;\nWORKUP_none;\nPURIFICATION_none"
+        );
+        let prose = decode_dsl_with_table(&dsl, &[], &DecoderOptions::default()).unwrap();
+        assert!(
+            prose.contains(expected_article),
+            "{vessel} should render '{expected_article}': {prose}"
+        );
+    }
+
+    let seal_dsl = "\
+REAGENTS:
+PRODUCT = p
+R1 = a
+solv1 = THF
+
+SETUP_(~v-20ml)|teflon-cap|degas-ar|vac-fill-n2-x3|azeotrope-toluene;
+REACTION_solv1+R1_roomtemp;
+WORKUP_none;
+PURIFICATION_none";
+    let val = validate_compact_dsl(seal_dsl, ValidatorOptions::default()).unwrap();
+    assert!(val.valid, "issues: {}", format_issues(&val.issues));
+    let seal_prose = decode_dsl_with_table(seal_dsl, &[], &DecoderOptions::default()).unwrap();
+    for expected in [
+        "flame-dried",
+        "sealed",
+        "PTFE screw cap",
+        "degassed with Ar",
+        "evacuated and backfilled with N\u{2082} (3\u{00D7})",
+        "azeotropically dried with toluene",
+    ] {
+        assert!(
+            seal_prose.contains(expected),
+            "missing '{expected}' in: {seal_prose}"
+        );
+    }
+
+    let cond_dsl = "\
+REAGENTS:
+PRODUCT = p
+R1 = a
+solv1 = THF
+
+SETUP_rbf-/dry-ice/|stopper|FPT;
+REACTION_solv1+R1_roomtemp;
+WORKUP_none;
+PURIFICATION_none";
+    let cond_prose = decode_dsl_with_table(cond_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        cond_prose.contains("dry-ice condenser"),
+        "missing dry-ice condenser: {cond_prose}"
+    );
+    assert!(
+        cond_prose.contains("glass stopper"),
+        "missing glass stopper: {cond_prose}"
+    );
+    assert!(
+        cond_prose.contains("freeze-pump-thaw cycles"),
+        "missing FPT: {cond_prose}"
+    );
+
+    let step2_dsl = "\
+REAGENTS:
+PRODUCT = final product
+R1 = substrate
+R2 = coupling partner
+solv1 = DCM (10 mL)
+solv2 = toluene (15 mL)
+
+SETUP_rbf;
+REACTION_solv1+R1_roomtemp;
+WORKUP_conc;
+SETUP_schlenk-50ml_(ar)|fpt-3;
+REACTION_solv2+crude+R2_temp80_stir60;
+WORKUP_conc;
+PURIFICATION_|product-white-solid";
+    let step2_prose = decode_dsl_with_table(step2_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        step2_prose.contains("50 mL Schlenk flask"),
+        "step 2 Schlenk setup dropped: {step2_prose}"
+    );
+    assert!(
+        step2_prose.contains("under Ar"),
+        "step 2 Ar dropped: {step2_prose}"
+    );
+    assert!(
+        step2_prose.contains("3 freeze-pump-thaw cycles"),
+        "step 2 fpt-3 dropped: {step2_prose}"
+    );
+}
+
+#[test]
+fn decode_dsl_with_table_uses_independent_role_counters() {
+    let entries = vec![
+        ReagentTableEntry {
+            name: "benzaldehyde".to_owned(),
+            amount: Some("1.06 g".to_owned()),
+            mmol: Some(10.0),
+            equiv: Some(1.0),
+            role: Some("starting".to_owned()),
+            ..ReagentTableEntry::default()
+        },
+        ReagentTableEntry {
+            name: "NaBH4".to_owned(),
+            amount: Some("378 mg".to_owned()),
+            mmol: Some(10.0),
+            equiv: Some(1.0),
+            role: Some("reagent".to_owned()),
+            ..ReagentTableEntry::default()
+        },
+        ReagentTableEntry {
+            name: "MeOH".to_owned(),
+            amount: Some("25 mL".to_owned()),
+            role: Some("solvent".to_owned()),
+            ..ReagentTableEntry::default()
+        },
+    ];
+    let dsl = "\
+REAGENTS:
+PRODUCT = benzyl alcohol
+R1 = {{SM}}
+R2 = NaBH4
+solv1 = {{solvent}}
+
+SETUP_rbf;
+REACTION_solv1+R1_temp0 | R2_portions_stir60;
+WORKUP_conc;
+PURIFICATION_none";
+    let prose = decode_dsl_with_table(dsl, &entries, &DecoderOptions::default()).unwrap();
+    assert!(
+        prose.contains("MeOH (25 mL)"),
+        "solvent table index shifted past solv1: {prose}"
+    );
+    assert!(
+        prose.contains("benzaldehyde (1.06 g, 10.00 mmol, 1.00 Eq.)"),
+        "R1 binding failed: {prose}"
+    );
+
+    let reordered_entries = vec![
+        ReagentTableEntry {
+            name: "benzyl alcohol".to_owned(),
+            role: Some("product".to_owned()),
+            ..ReagentTableEntry::default()
+        },
+        ReagentTableEntry {
+            name: "MeOH".to_owned(),
+            amount: Some("25 mL".to_owned()),
+            role: Some("solvent".to_owned()),
+            ..ReagentTableEntry::default()
+        },
+        ReagentTableEntry {
+            name: "benzaldehyde".to_owned(),
+            amount: Some("1.06 g".to_owned()),
+            mmol: Some(10.0),
+            equiv: Some(1.0),
+            role: Some("starting".to_owned()),
+            ..ReagentTableEntry::default()
+        },
+    ];
+    let dsl2 = "\
+REAGENTS:
+PRODUCT = {{pdt}}
+R1 = benzaldehyde
+solv1 = MeOH
+
+SETUP_rbf;
+REACTION_solv1+R1_roomtemp;
+WORKUP_none;
+PURIFICATION_|product-colorless-oil";
+    let prose2 =
+        decode_dsl_with_table(dsl2, &reordered_entries, &DecoderOptions::default()).unwrap();
+    assert!(
+        prose2.contains("MeOH (25 mL)"),
+        "reordered solvent shifted: {prose2}"
+    );
+    assert!(
+        prose2.contains("1.06 g") && prose2.contains("benzyl alcohol"),
+        "reordered R1/product binding failed: {prose2}"
+    );
+}
+
+#[test]
+fn reagent_header_parses_nospace_units_and_decimal_temperatures() {
+    use chem_protocol_dsl::protocol_dsl::phrases::format_temperature;
+
+    assert_eq!(format_temperature("37.5"), "37.5 \u{00B0}C");
+    assert_eq!(format_temperature("--78.5"), "\u{2212}78.5 \u{00B0}C");
+    assert_eq!(format_temperature("40C"), "40 \u{00B0}C");
+
+    let dsl = "\
+REAGENTS:
+PRODUCT = compound (2.4a) (2.5 g, 85%)
+R1 = substrate (5g, 25 mmol, 1.0 eq.)
+R2 = n-BuLi (2.5M in hexanes, 12mL, 30 mmol, 1.2 eq.)
+solv1 = THF (1L)
+
+SETUP_rbf;
+REACTION_solv1+R1_temp37.5 | R2_temp--78.5_stir30;
+WORKUP_conc;
+PURIFICATION_none";
+    let parsed = parse_compact_dsl(dsl);
+    assert_eq!(parsed.product, "compound (2.4a)");
+    assert_eq!(parsed.reagents["R1"].amount.as_deref(), Some("5g"));
+    assert_eq!(
+        parsed.reagents["R2"].concentration.as_deref(),
+        Some("2.5 M in hexanes")
+    );
+    assert_eq!(parsed.reagents["R2"].volume.as_deref(), Some("12mL"));
+    assert_eq!(parsed.reagents["solv1"].volume.as_deref(), Some("1L"));
+
+    let ir = compact_dsl_to_protocol_ir(&parsed);
+    let r1 = ir.reagents.iter().find(|r| r.id == "R1").unwrap();
+    let r2 = ir.reagents.iter().find(|r| r.id == "R2").unwrap();
+    let solv1 = ir.reagents.iter().find(|r| r.id == "solv1").unwrap();
+    assert_eq!(r1.mass_mg, Some(5000.0));
+    assert_eq!(r2.molarity_m, Some(2.5));
+    assert_eq!(r2.volume_ml, Some(12.0));
+    assert_eq!(solv1.volume_ml, Some(1000.0));
+
+    let bad = "\
+REAGENTS:
+PRODUCT = p
+R1 = substrate (-5g)
+R2 = other (0g)
+solv1 = THF
+
+SETUP_rbf;
+REACTION_solv1+R1+R2_roomtemp;
+WORKUP_none;
+PURIFICATION_none";
+    let bad_res = validate_compact_dsl(bad, ValidatorOptions::default()).unwrap();
+    assert!(
+        !bad_res.valid,
+        "negative/zero no-space amounts must fail validation"
+    );
+    let formatted = format_issues(&bad_res.issues);
+    assert!(
+        formatted.contains("-5g") && formatted.contains("0g"),
+        "expected both -5g and 0g diagnostics: {formatted}"
+    );
+}

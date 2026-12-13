@@ -751,9 +751,12 @@ fn is_valid_vessel_token(raw: &str) -> bool {
             s.replace_range(idx..idx + 2 + end_rel + 1, "");
         }
     }
-    // Strip optional outer parens `(v-20ml)`
+    // Strip optional outer parens `(v-20ml)` and allow `~` inside parens e.g. `(~v-20ml)`
     if s.starts_with('(') && s.ends_with(')') && s.len() >= 2 {
         s = s[1..s.len() - 1].to_owned();
+        if let Some(stripped) = s.strip_prefix('~') {
+            s = stripped.to_owned();
+        }
     }
     // Strip descriptor prefixes
     const PREFIXES: &[&str] = &[
@@ -867,8 +870,8 @@ fn is_valid_reaction_token(tok: &str) -> bool {
             .or_else(|| head.strip_prefix("warm-to-"))
             .unwrap_or("");
         let valid_target = matches!(target, "roomtemp" | "reflux" | "rt")
-            || is_signed_int(target)
-            || target.strip_prefix('-').is_some_and(is_signed_int);
+            || is_signed_number(target)
+            || target.strip_prefix('-').is_some_and(is_signed_number);
         return valid_target && parts.all(|p| p == "conc" || is_duration_modifier(p));
     }
     // Quench in reaction
@@ -1013,7 +1016,7 @@ fn is_temp_modifier(p: &str) -> bool {
         return true;
     }
     if let Some(rest) = p.strip_prefix("temp") {
-        return is_signed_int(rest) || rest.strip_prefix('-').is_some_and(is_signed_int);
+        return is_signed_number(rest) || rest.strip_prefix('-').is_some_and(is_signed_number);
     }
     if let Some(rest) = p.strip_prefix("microwave") {
         return is_bare_digits(rest);
@@ -1045,14 +1048,16 @@ fn is_duration_modifier(p: &str) -> bool {
             .strip_suffix("min")
             .or_else(|| rest.strip_suffix("hr"))
             .or_else(|| rest.strip_suffix("days"))
+            .or_else(|| rest.strip_suffix("day"))
             .unwrap_or(rest);
-        return is_bare_digits(num);
+        return is_bare_digits(num) || is_decimal_number(num);
     }
     if let Some(rest) = p.strip_prefix("sonicate") {
-        return rest.is_empty()
-            || is_bare_digits(rest)
-            || rest.starts_with("-until-")
-            || rest == "-homog";
+        if rest.is_empty() || rest.starts_with("-until-") || rest == "-homog" {
+            return true;
+        }
+        let num = rest.strip_suffix("min").unwrap_or(rest);
+        return is_bare_digits(num) || is_decimal_number(num);
     }
     if let Some(rest) = p.strip_prefix("until-") {
         return !rest.is_empty();
@@ -1096,9 +1101,9 @@ fn is_bare_digits(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
 }
 
-fn is_signed_int(s: &str) -> bool {
+fn is_signed_number(s: &str) -> bool {
     let rest = s.strip_prefix('-').unwrap_or(s);
-    is_bare_digits(rest)
+    is_bare_digits(rest) || is_decimal_number(rest)
 }
 
 fn is_number(s: &str) -> bool {

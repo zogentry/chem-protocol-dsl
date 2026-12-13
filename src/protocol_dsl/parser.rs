@@ -2,7 +2,9 @@
 //! plus typed bridge to [`crate::ir::ProtocolIr`] for deterministic stoichiometry and
 //! boiling-point verification.
 
-use super::phrases::{lookup_atmosphere, lookup_vessel_phrase};
+use super::phrases::{
+    format_minutes, format_solvent_name, lookup_atmosphere, lookup_vessel_phrase,
+};
 use crate::ir::{
     Atmosphere, ConditionSpec, ProtocolIr, ProtocolSection, ReactionRole, ReagentSpec, StepOp,
     StepSpec, YieldSpec, SCHEMA_VERSION,
@@ -87,6 +89,314 @@ pub struct PurificationInfo {
     pub appearance: Option<String>,
 }
 
+/// Typed duration specifier parsed from `overnight` or `stir<num>(min|hr|day|days)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DurationSpec {
+    Overnight,
+    Minutes(f64),
+    Hours(f64),
+    Days(f64),
+}
+
+impl DurationSpec {
+    /// Convert this duration into approximate total minutes for [`ProtocolIr`].
+    #[must_use]
+    pub fn total_minutes(&self) -> f64 {
+        match self {
+            Self::Overnight => 720.0,
+            Self::Minutes(m) => *m,
+            Self::Hours(h) => h * 60.0,
+            Self::Days(d) => d * 1440.0,
+        }
+    }
+
+    /// Format this duration for thesis/SI prose (`24 h`, `3 days`, `1 h 30 min`, `overnight`).
+    #[must_use]
+    pub fn format_prose(&self) -> String {
+        match self {
+            Self::Overnight => "overnight".to_owned(),
+            Self::Minutes(m) => format_fractional_or_int(*m, "min", Some(format_minutes)),
+            Self::Hours(h) => {
+                let mins = h * 60.0;
+                if mins.is_finite() && mins >= 0.0 && (mins - mins.round()).abs() < 1e-6 {
+                    format_minutes(mins.round() as u64)
+                } else {
+                    format_number_with_unit(*h, "h")
+                }
+            }
+            Self::Days(d) => {
+                if (d - 1.0).abs() < 1e-6 {
+                    "1 day".to_owned()
+                } else if d.is_finite() && *d >= 0.0 && (d - d.round()).abs() < 1e-6 {
+                    format!("{} days", d.round() as u64)
+                } else {
+                    format_number_with_unit(*d, "days")
+                }
+            }
+        }
+    }
+}
+
+fn format_fractional_or_int(v: f64, unit: &str, whole_fmt: Option<fn(u64) -> String>) -> String {
+    if v.is_finite() && v >= 0.0 && (v - v.round()).abs() < 1e-6 {
+        if let Some(f) = whole_fmt {
+            return f(v.round() as u64);
+        }
+        return format!("{} {unit}", v.round() as u64);
+    }
+    format_number_with_unit(v, unit)
+}
+
+fn format_number_with_unit(v: f64, unit: &str) -> String {
+    let s = format!("{v}");
+    let clean = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{clean} {unit}")
+}
+
+/// Parse a duration segment (`overnight`, `stir30`, `stir24hr`, `stir3days`, `stir1day`, `stir1.5hr`).
+#[must_use]
+pub fn parse_duration_spec(seg: &str) -> Option<DurationSpec> {
+    let trimmed = seg.trim();
+    if trimmed == "overnight" {
+        return Some(DurationSpec::Overnight);
+    }
+    let rest = trimmed.strip_prefix("stir")?;
+    if let Some(h) = rest.strip_suffix("hr") {
+        let val = h.parse::<f64>().ok()?;
+        return val.is_finite().then_some(DurationSpec::Hours(val));
+    }
+    if let Some(d) = rest.strip_suffix("days") {
+        let val = d.parse::<f64>().ok()?;
+        return val.is_finite().then_some(DurationSpec::Days(val));
+    }
+    if let Some(d) = rest.strip_suffix("day") {
+        let val = d.parse::<f64>().ok()?;
+        return val.is_finite().then_some(DurationSpec::Days(val));
+    }
+    let m = rest.strip_suffix("min").unwrap_or(rest);
+    let val = m.parse::<f64>().ok()?;
+    val.is_finite().then_some(DurationSpec::Minutes(val))
+}
+
+/// Parsed bracketed stock solution token `[reagent-solvent(-conc)]`,
+/// preserving hyphenated solvent names (`t-BuOH`, `1,4-dioxane`, `2-MeTHF`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StockBracketSpec {
+    pub reagent_ref: String,
+    pub solvent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concentration: Option<String>,
+}
+
+fn is_concentration_token(tok: &str) -> bool {
+    let lower = tok.trim().to_ascii_lowercase();
+    let num_part = ["wt%", "m", "mm", "um", "\u{00B5}m", "\u{03BC}m", "n", "%"]
+        .iter()
+        .find_map(|sfx| lower.strip_suffix(sfx));
+    let Some(num) = num_part else {
+        return false;
+    };
+    !num.is_empty()
+        && num.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && num.parse::<f64>().is_ok()
+}
+
+/// Parse the inner text of `[R2-t-BuOH-1.0M]` or `[R2-THF]` into [`StockBracketSpec`].
+#[must_use]
+pub fn parse_stock_bracket(inside: &str) -> Option<StockBracketSpec> {
+    let trimmed = inside.trim();
+    let (reagent_ref, rest) = trimmed.split_once('-')?;
+    let reagent_ref = reagent_ref.trim();
+    let rest = rest.trim();
+    if reagent_ref.is_empty() || rest.is_empty() {
+        return None;
+    }
+    if let Some((solv, tail)) = rest.rsplit_once('-') {
+        if is_concentration_token(tail) && !solv.trim().is_empty() {
+            return Some(StockBracketSpec {
+                reagent_ref: reagent_ref.to_owned(),
+                solvent: solv.trim().to_owned(),
+                concentration: Some(tail.trim().to_owned()),
+            });
+        }
+    }
+    Some(StockBracketSpec {
+        reagent_ref: reagent_ref.to_owned(),
+        solvent: rest.to_owned(),
+        concentration: None,
+    })
+}
+
+/// Typed `WORKUP_` operation discriminator consumed by the prose compiler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum WorkupOp {
+    None,
+    TempChange { is_cool: bool, target: String },
+    Quench(String),
+    Transfer(String),
+    Dilute(String),
+    Partition(String),
+    Extract(Option<String>),
+    Wash(String),
+    Dry(Option<String>),
+    Filter(Option<String>),
+    Concentrate(Option<String>),
+    PhAdjust(String),
+    SaltNaCl,
+    Charcoal,
+    Treat(String),
+    Azeotrope(String),
+    Triturate(String),
+    Precipitate(String),
+    Store(String),
+    Raw(String),
+}
+
+pub(super) fn parse_workup_op(tok: &str) -> WorkupOp {
+    let t = tok.trim();
+    if t == "none" {
+        return WorkupOp::None;
+    }
+    if let Some(target) = t.strip_prefix("cool-to-") {
+        return WorkupOp::TempChange {
+            is_cool: true,
+            target: target.to_owned(),
+        };
+    }
+    if let Some(target) = t.strip_prefix("warm-to-") {
+        return WorkupOp::TempChange {
+            is_cool: false,
+            target: target.to_owned(),
+        };
+    }
+    if let Some(rest) = t.strip_prefix("quench-").or_else(|| t.strip_prefix("q-")) {
+        return WorkupOp::Quench(rest.to_owned());
+    }
+    if let Some(rest) = t.strip_prefix("transfer-") {
+        return WorkupOp::Transfer(rest.to_owned());
+    }
+    if let Some(rest) = t.strip_prefix("dilute-") {
+        return WorkupOp::Dilute(rest.to_owned());
+    }
+    if let Some(rest) = t.strip_prefix("partition-") {
+        return WorkupOp::Partition(rest.to_owned());
+    }
+    if t == "extract" {
+        return WorkupOp::Extract(None);
+    }
+    if let Some(rest) = t
+        .strip_prefix("extract-")
+        .or_else(|| t.strip_prefix("ext-"))
+    {
+        return WorkupOp::Extract(Some(rest.to_owned()));
+    }
+    if let Some(rest) = t.strip_prefix("wash-").or_else(|| t.strip_prefix("w-")) {
+        return WorkupOp::Wash(rest.to_owned());
+    }
+    if t == "dry" {
+        return WorkupOp::Dry(None);
+    }
+    if let Some(rest) = t.strip_prefix("dry-") {
+        return WorkupOp::Dry(Some(rest.to_owned()));
+    }
+    if matches!(t, "filter" | "filt") {
+        return WorkupOp::Filter(None);
+    }
+    if let Some(rest) = t.strip_prefix("filter-") {
+        return WorkupOp::Filter(Some(rest.to_owned()));
+    }
+    if matches!(t, "conc" | "con" | "concentrate" | "concentrated") {
+        return WorkupOp::Concentrate(None);
+    }
+    if let Some(rest) = t.strip_prefix("conc-") {
+        return WorkupOp::Concentrate(Some(rest.to_owned()));
+    }
+    if let Some(rest) = t.strip_prefix("pHAdj-") {
+        return WorkupOp::PhAdjust(rest.to_owned());
+    }
+    if t == "saltNaCl" {
+        return WorkupOp::SaltNaCl;
+    }
+    if t == "charcoal" {
+        return WorkupOp::Charcoal;
+    }
+    if let Some(rest) = t.strip_prefix("treat-") {
+        return WorkupOp::Treat(rest.to_owned());
+    }
+    if let Some(rest) = t.strip_prefix("azeotrope-") {
+        return WorkupOp::Azeotrope(rest.to_owned());
+    }
+    if let Some(rest) = t.strip_prefix("triturate-") {
+        return WorkupOp::Triturate(rest.to_owned());
+    }
+    if let Some(rest) = t.strip_prefix("precipitate-") {
+        return WorkupOp::Precipitate(rest.to_owned());
+    }
+    if let Some(rest) = t.strip_prefix("store-") {
+        return WorkupOp::Store(rest.to_owned());
+    }
+    WorkupOp::Raw(t.to_owned())
+}
+
+/// Typed `PURIFICATION_` method discriminator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PurificationMethod {
+    Flash(String),
+    Column(String),
+    GravityColumn(String),
+    PrepTlc(String),
+    PrepHplc(String),
+    Recryst(String),
+    Triturate(String),
+    Distill(String),
+    Telescope(String),
+    Other(String),
+}
+
+pub(super) fn classify_purification_method(raw: &str) -> PurificationMethod {
+    let m = raw.trim();
+    if m.starts_with("flash-") {
+        PurificationMethod::Flash(m.to_owned())
+    } else if m.starts_with("cc-") {
+        PurificationMethod::Column(m.to_owned())
+    } else if m.starts_with("gravity-") {
+        PurificationMethod::GravityColumn(m.to_owned())
+    } else if m.starts_with("ptlc-") {
+        PurificationMethod::PrepTlc(m.to_owned())
+    } else if m.starts_with("prepHPLC") || m.contains("HPLC") {
+        PurificationMethod::PrepHplc(m.to_owned())
+    } else if let Some(solv) = m.strip_prefix("recryst-") {
+        PurificationMethod::Recryst(solv.to_owned())
+    } else if let Some(solv) = m.strip_prefix("triturate-") {
+        PurificationMethod::Triturate(solv.to_owned())
+    } else if m.starts_with("distill") || m.starts_with("dist-") {
+        PurificationMethod::Distill(m.to_owned())
+    } else if let Some(target) = m.strip_prefix("telescope-") {
+        PurificationMethod::Telescope(target.to_owned())
+    } else {
+        PurificationMethod::Other(m.to_owned())
+    }
+}
+
+/// Typed `PURIFICATION_` sample loading mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PurificationLoading {
+    Direct,
+    Dry,
+    Celite,
+    Solvent(String),
+}
+
+pub(super) fn classify_purification_loading(raw: &str) -> PurificationLoading {
+    let target = raw.trim().strip_prefix("load-").unwrap_or(raw.trim());
+    match target.to_ascii_lowercase().as_str() {
+        "direct" => PurificationLoading::Direct,
+        "dry" => PurificationLoading::Dry,
+        "celite" => PurificationLoading::Celite,
+        _ => PurificationLoading::Solvent(target.to_owned()),
+    }
+}
+
 /// Returns `true` if `text` looks like a Protocol DSL v5.5 document.
 #[must_use]
 pub fn is_compact_dsl(text: &str) -> bool {
@@ -135,16 +445,29 @@ pub fn parse_amounts_from_header(amounts_str: &str) -> ParsedReagentEntry {
         if let Some((num, unit)) = split_num_and_rest(part) {
             let unit_lower = unit.to_ascii_lowercase();
             match unit_lower.as_str() {
-                "mg" | "g" | "kg" | "\u{00B5}g" | "ug" => {
+                "mg" | "g" | "kg" | "\u{00B5}g" | "\u{03BC}g" | "ug" => {
                     entry.amount = Some(part.to_owned());
                     continue;
                 }
-                "ml" | "l" | "\u{00B5}l" | "ul" => {
+                "ml" | "l" | "\u{00B5}l" | "\u{03BC}l" | "ul" => {
                     entry.volume = Some(part.to_owned());
                     continue;
                 }
                 "mmol" => {
                     entry.mmol = Some(num.to_owned());
+                    continue;
+                }
+                "mol" => {
+                    let mmol_val = num
+                        .parse::<f64>()
+                        .ok()
+                        .map(|m| {
+                            let v = m * 1000.0;
+                            let s = format!("{v:.6}");
+                            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+                        })
+                        .unwrap_or_else(|| num.to_owned());
+                    entry.mmol = Some(mmol_val);
                     continue;
                 }
                 "equiv" | "eq." | "eq" => {
@@ -302,18 +625,26 @@ fn parse_vessel_token(raw: &str, setup: &mut SetupInfo) {
     if tok.starts_with('(') && tok.ends_with(')') && tok.len() >= 2 {
         setup.sealed = true;
         tok = tok[1..tok.len() - 1].to_owned();
+        if let Some(stripped) = tok.strip_prefix('~') {
+            setup.dried = true;
+            tok = stripped.to_owned();
+        }
     }
 
-    // Condenser suffix `-/water/`, `-/air/`
+    // Condenser suffix `-/water/`, `-/air/`, `-/dry-ice/`, `-/liq-n2/`
     if let Some(pos) = tok.find("-/") {
         if let Some(end_rel) = tok[pos + 2..].find('/') {
             let cond = &tok[pos + 2..pos + 2 + end_rel];
-            if cond.eq_ignore_ascii_case("water") {
-                setup
+            match cond.to_ascii_lowercase().as_str() {
+                "water" => setup
                     .extras
-                    .push("a water-cooled reflux condenser".to_owned());
-            } else if cond.eq_ignore_ascii_case("air") {
-                setup.extras.push("an air-cooled condenser".to_owned());
+                    .push("a water-cooled reflux condenser".to_owned()),
+                "air" => setup.extras.push("an air-cooled condenser".to_owned()),
+                "dry-ice" => setup.extras.push("a dry-ice condenser".to_owned()),
+                "liq-n2" => setup
+                    .extras
+                    .push("a liquid N\u{2082} cold-finger condenser".to_owned()),
+                _ => {}
             }
             tok.replace_range(pos..pos + 2 + end_rel + 1, "");
         }
@@ -384,6 +715,20 @@ fn parse_setup_extra_token(tok: &str, setup: &mut SetupInfo) {
         setup.extras.push("a PTFE septum".to_owned());
         return;
     }
+    if lower == "teflon-cap" {
+        setup.sealed = true;
+        setup.extras.push("a PTFE screw cap".to_owned());
+        return;
+    }
+    if lower == "screw-cap" {
+        setup.sealed = true;
+        setup.extras.push("a screw cap".to_owned());
+        return;
+    }
+    if lower == "stopper" || lower == "glass-stopper" {
+        setup.extras.push("a glass stopper".to_owned());
+        return;
+    }
     if lower == "condenser" {
         if !setup.extras.iter().any(|e| e.contains("condenser")) {
             setup.extras.push("a reflux condenser".to_owned());
@@ -398,15 +743,53 @@ fn parse_setup_extra_token(tok: &str, setup: &mut SetupInfo) {
         setup.extras.push("a mechanical stirrer".to_owned());
         return;
     }
+    if lower == "photoreactor" {
+        setup.extras.push("placed in a photoreactor".to_owned());
+        return;
+    }
+    if lower == "sonicate" {
+        setup.extras.push("sonicated".to_owned());
+        return;
+    }
+    if lower == "fpt" {
+        setup
+            .extras
+            .push("degassed by freeze-pump-thaw cycles".to_owned());
+        return;
+    }
     if let Some(gas) = lower.strip_prefix("sparge-") {
         let gas_fmt = lookup_atmosphere(gas).unwrap_or(gas);
         setup.extras.push(format!("sparged with {gas_fmt}"));
+        return;
+    }
+    if let Some(gas) = lower.strip_prefix("degas-") {
+        let gas_fmt = lookup_atmosphere(gas).unwrap_or(gas);
+        setup.extras.push(format!("degassed with {gas_fmt}"));
         return;
     }
     if let Some(cycles) = lower.strip_prefix("fpt-") {
         setup
             .extras
             .push(format!("degassed by {cycles} freeze-pump-thaw cycles"));
+        return;
+    }
+    if let Some(rest) = lower.strip_prefix("vac-fill-") {
+        if let Some((gas, times)) = rest.split_once("-x") {
+            let gas_fmt = lookup_atmosphere(gas).unwrap_or(gas);
+            setup.extras.push(format!(
+                "evacuated and backfilled with {gas_fmt} ({times}\u{00D7})"
+            ));
+            if setup.atmosphere.is_none() {
+                setup.atmosphere = Some(gas.to_owned());
+            }
+            return;
+        }
+    }
+    if let Some(solv) = tok.strip_prefix("azeotrope-") {
+        let solv_fmt = format_solvent_name(solv);
+        setup
+            .extras
+            .push(format!("azeotropically dried with {solv_fmt}"));
         return;
     }
     if let Some(gas) = lower.strip_suffix("-balloon") {
@@ -469,9 +852,12 @@ pub fn parse_purification(line: &str) -> PurificationInfo {
             || part.starts_with("recryst-")
             || part.starts_with("triturate-")
             || part.starts_with("distill")
+            || part.starts_with("dist-")
+            || part.starts_with("telescope-")
             || part.starts_with("cc-")
             || part.starts_with("gravity-")
             || part.starts_with("ptlc-")
+            || part.starts_with("prepHPLC")
             || part.contains("HPLC")
         {
             info.method = Some(part.to_owned());
@@ -733,21 +1119,44 @@ pub(super) fn split_trailing_amounts(val: &str) -> (&str, Option<&str>) {
         return (trimmed, None);
     };
     let inside = &trimmed[open + 1..trimmed.len() - 1];
-    // Only treat trailing parentheses as amounts if they contain a numeric quantity/unit or %
+    // Only treat trailing parentheses as amounts if at least one comma segment parses as numeric + known unit
     let looks_like_amounts = inside.split(',').any(|p| {
-        let p = p.trim();
-        let lower = p.to_ascii_lowercase();
-        lower.ends_with("mg")
-            || lower.ends_with(" g")
-            || lower.ends_with("kg")
-            || lower.ends_with("ml")
-            || lower.ends_with(" l")
-            || lower.ends_with("mmol")
-            || lower.ends_with("equiv")
-            || lower.ends_with("eq.")
-            || lower.ends_with(" m")
-            || lower.ends_with('%')
-            || lower.contains(" m in ")
+        let part = p.trim();
+        let abs = part
+            .strip_prefix('-')
+            .or_else(|| part.strip_prefix('+'))
+            .unwrap_or(part)
+            .trim();
+        let Some((_, unit)) = split_num_and_rest(abs) else {
+            return false;
+        };
+        let u = unit.to_ascii_lowercase();
+        matches!(
+            u.as_str(),
+            "mg" | "g"
+                | "kg"
+                | "ug"
+                | "\u{00B5}g"
+                | "\u{03BC}g"
+                | "ml"
+                | "l"
+                | "ul"
+                | "\u{00B5}l"
+                | "\u{03BC}l"
+                | "mmol"
+                | "mol"
+                | "equiv"
+                | "eq."
+                | "eq"
+                | "m"
+                | "%"
+                | "wt%"
+                | "mol%"
+        ) || u
+            .strip_prefix("m in ")
+            .is_some_and(|s| !s.trim().is_empty())
+            || u.strip_prefix("wt% in ")
+                .is_some_and(|s| !s.trim().is_empty())
     });
     if looks_like_amounts && open > 0 {
         (trimmed[..open].trim(), Some(&trimmed[open..]))
@@ -775,7 +1184,19 @@ fn parse_product_amounts(amounts_raw: &str) -> (Option<String>, Option<String>) 
         }
         if let Some((_, unit)) = split_num_and_rest(part) {
             let u = unit.to_ascii_lowercase();
-            if matches!(u.as_str(), "mg" | "g" | "kg" | "\u{00B5}g" | "ml" | "l") {
+            if matches!(
+                u.as_str(),
+                "mg" | "g"
+                    | "kg"
+                    | "\u{00B5}g"
+                    | "\u{03BC}g"
+                    | "ug"
+                    | "ml"
+                    | "l"
+                    | "\u{00B5}l"
+                    | "\u{03BC}l"
+                    | "ul"
+            ) {
                 amount = Some(part.to_owned());
             }
         }
@@ -870,18 +1291,8 @@ fn extract_phase_temp_c(phase: &str) -> Option<f64> {
 
 fn extract_phase_duration_min(phase: &str) -> Option<f64> {
     for seg in phase.split('_') {
-        if seg == "overnight" {
-            return Some(720.0);
-        }
-        if let Some(rest) = seg.strip_prefix("stir") {
-            if let Some(h) = rest.strip_suffix("hr") {
-                return h.parse::<f64>().ok().map(|v| v * 60.0);
-            }
-            if let Some(d) = rest.strip_suffix("days") {
-                return d.parse::<f64>().ok().map(|v| v * 1440.0);
-            }
-            let m = rest.strip_suffix("min").unwrap_or(rest);
-            return m.parse::<f64>().ok();
+        if let Some(spec) = parse_duration_spec(seg) {
+            return Some(spec.total_minutes());
         }
     }
     None
@@ -917,7 +1328,7 @@ fn parse_mass_mg(s: &str) -> Option<f64> {
         "mg" => Some(v),
         "g" => Some(v * 1000.0),
         "kg" => Some(v * 1_000_000.0),
-        "\u{00B5}g" | "ug" => Some(v * 0.001),
+        "\u{00B5}g" | "\u{03BC}g" | "ug" => Some(v * 0.001),
         _ => None,
     }
 }
@@ -928,7 +1339,7 @@ fn parse_volume_ml(s: &str) -> Option<f64> {
     match unit.to_ascii_lowercase().as_str() {
         "ml" => Some(v),
         "l" => Some(v * 1000.0),
-        "\u{00B5}l" | "ul" => Some(v * 0.001),
+        "\u{00B5}l" | "\u{03BC}l" | "ul" => Some(v * 0.001),
         _ => None,
     }
 }
