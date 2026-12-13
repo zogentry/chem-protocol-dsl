@@ -1,0 +1,95 @@
+name: PR Guardrails
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pr-guardrails:
+    name: PR Format, Visual & Hygiene Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check PR body, visual assets, and hygiene
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          body = os.environ.get("PR_BODY", "")
+          base_sha = os.environ["BASE_SHA"]
+          head_sha = os.environ["HEAD_SHA"]
+
+          uncommented = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+          errors = []
+
+          if not re.search(r"\b(behavior-neutral|behavior-changing|scientific-correctness)\b", uncommented):
+              errors.append("Missing PR classification tag/badge (behavior-neutral, behavior-changing, or scientific-correctness).")
+
+          for heading in ["## Changes", "## Hypothesis", "## How this was tested", "## Scope & safety"]:
+              if heading not in uncommented:
+                  errors.append(f"Missing required section heading: {heading}")
+
+          visible = re.sub(r"<details>.*?</details>", "", uncommented, flags=re.DOTALL)
+          visible = re.sub(r"```.*?```", "", visible, flags=re.DOTALL)
+          visible = re.sub(r"<img\b[^>]*>", "", visible, flags=re.IGNORECASE)
+          visible = re.sub(r"https?://\S+", "", visible)
+          word_count = len(visible.split())
+          print(f"Visible PR word count: {word_count} (target <= 500, hard limit <= 600)")
+          if word_count > 600:
+              errors.append(f"Visible PR word count {word_count} exceeds hard limit of 600 words.")
+
+          for img_ref in re.findall(r'(?:src="|!\[[^\]]*\]\()([^"\)\s]+)', uncommented):
+              low = img_ref.lower()
+              if low.endswith(".svg") or ".svg?" in low:
+                  errors.append(f"SVG image URL not allowed in PR descriptions (use PNG): {img_ref}")
+              if low.startswith("file://") or low.startswith("/tmp/"):
+                  errors.append(f"Local image path not allowed in PR descriptions: {img_ref}")
+
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", "--diff-filter=AM", f"{base_sha}..{head_sha}"],
+              text=True,
+          ).splitlines()
+          for path in changed:
+              norm = path.replace("\\", "/")
+              base_name = norm.rsplit("/", 1)[-1]
+              if norm.startswith("docs/figures/") and norm.lower().endswith(".svg"):
+                  errors.append(f"Commit PNGs only under docs/figures/, found SVG: {norm}")
+              if base_name == ".env" or (base_name.startswith(".env.") and base_name != ".env.example"):
+                  errors.append(f"Forbidden env file in PR diff: {norm}")
+
+          local_home_prefixes = [
+              "/" + "Users" + "/",
+              "/" + "home" + "/antigravity",
+          ]
+          patch = subprocess.check_output(
+              ["git", "diff", "-U0", f"{base_sha}..{head_sha}"],
+              text=True,
+              errors="replace",
+          )
+          for line in patch.splitlines():
+              if line.startswith("+") and not line.startswith("+++"):
+                  for prefix in local_home_prefixes:
+                      if prefix in line:
+                          errors.append(f"Hardcoded workstation path detected in added line: {prefix}")
+
+          if errors:
+              print("PR Guardrails FAILED:", file=sys.stderr)
+              for err in errors:
+                  print(f"  - {err}", file=sys.stderr)
+              sys.exit(1)
+
+          print("PR Guardrails PASSED.")
+          PY
