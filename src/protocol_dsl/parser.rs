@@ -1,4 +1,4 @@
-//! SnapAI DSL v5.5 parser (`REAGENTS:`, `SETUP_`, `REACTION_`, `WORKUP_`, `PURIFICATION_`)
+//! Protocol DSL v5.5 parser (`REAGENTS:`, `SETUP_`, `REACTION_`, `WORKUP_`, `PURIFICATION_`)
 //! plus typed bridge to [`crate::ir::ProtocolIr`] for deterministic stoichiometry and
 //! boiling-point verification.
 
@@ -27,7 +27,7 @@ pub struct ParsedReagentEntry {
     pub concentration: Option<String>,
 }
 
-/// Section discriminator for ordered multi-step SnapAI DSL v5.5 lines.
+/// Section discriminator for ordered multi-step Protocol DSL v5.5 lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DslStepKind {
@@ -44,7 +44,7 @@ pub struct DslStep {
     pub content: String,
 }
 
-/// Complete parsed SnapAI DSL v5.5 document.
+/// Complete parsed Protocol DSL v5.5 document.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ParsedDsl {
     pub reagents: BTreeMap<String, ParsedReagentEntry>,
@@ -87,9 +87,9 @@ pub struct PurificationInfo {
     pub appearance: Option<String>,
 }
 
-/// Returns `true` if `text` looks like a SnapAI DSL v5.5 document.
+/// Returns `true` if `text` looks like a Protocol DSL v5.5 document.
 #[must_use]
-pub fn is_snapai_dsl(text: &str) -> bool {
+pub fn is_compact_dsl(text: &str) -> bool {
     text.lines().any(|line| {
         let t = line.trim();
         t == "REAGENTS:"
@@ -167,7 +167,7 @@ pub fn parse_amounts_from_header(amounts_str: &str) -> ParsedReagentEntry {
     entry
 }
 
-/// Parse a SnapAI DSL v5.5 string into a structured [`ParsedDsl`].
+/// Parse a Protocol DSL v5.5 string into a structured [`ParsedDsl`].
 #[must_use]
 pub fn parse_dsl(dsl: &str) -> ParsedDsl {
     let cleaned = clean_dsl_response(dsl);
@@ -487,10 +487,10 @@ pub fn parse_purification(line: &str) -> PurificationInfo {
     info
 }
 
-/// Convert a parsed SnapAI DSL v5.5 document into a [`ProtocolIr`] so numeric
+/// Convert a parsed Protocol DSL v5.5 document into a [`ProtocolIr`] so numeric
 /// stoichiometry, yield, and solvent boiling-point checks can run on v5.5 DSL too.
 #[must_use]
-pub fn snapai_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
+pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
     let mut setup_info = SetupInfo::default();
     let mut has_setup = false;
     let mut steps = Vec::new();
@@ -582,7 +582,25 @@ pub fn snapai_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
 
     let mut reagents = Vec::new();
     let mut primary_solvent: Option<String> = None;
-    let mut limiting_assigned = false;
+
+    let limiting_key = parsed
+        .reagents
+        .iter()
+        .find(|(key, entry)| {
+            !key.starts_with("solv")
+                && entry
+                    .equiv
+                    .as_deref()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .is_some_and(|e| (e - 1.0).abs() < 1e-6)
+        })
+        .or_else(|| {
+            parsed
+                .reagents
+                .iter()
+                .find(|(key, _)| !key.starts_with("solv"))
+        })
+        .map(|(key, _)| key.clone());
 
     for (key, entry) in &parsed.reagents {
         let is_solvent = key.starts_with("solv");
@@ -595,10 +613,7 @@ pub fn snapai_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
         let volume_ml = entry.volume.as_deref().and_then(parse_volume_ml);
         let molarity_m = entry.concentration.as_deref().and_then(parse_molarity_m);
 
-        let is_limiting = !is_solvent && !limiting_assigned && (equiv == Some(1.0) || key == "R1");
-        if is_limiting {
-            limiting_assigned = true;
-        }
+        let is_limiting = limiting_key.as_deref() == Some(key.as_str());
         let role = if is_solvent {
             ReactionRole::Solvent
         } else if is_limiting {
@@ -673,7 +688,7 @@ pub fn snapai_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
     ProtocolIr {
         schema_version: SCHEMA_VERSION.to_owned(),
         title: if parsed.product.is_empty() {
-            "SnapAI DSL v5.5 Protocol".to_owned()
+            "Protocol DSL v5.5 Protocol".to_owned()
         } else {
             format!("Synthesis of {}", parsed.product)
         },

@@ -1,11 +1,13 @@
-//! Authentic **SnapAI DSL v5.5** engine ported faithfully to pure Rust:
+//! Authentic **Protocol DSL v5.5** engine ported cleanly to pure Rust:
 //! - Verbatim v5.5 LLM system prompt + validator self-correction prompt (`prompts`)
 //! - Chemistry terminology & formatting tables (`phrases`)
 //! - Full v5.5 parser + `ProtocolIr` bridge (`parser`)
 //! - Structural, token, and chemistry validator (`validator`)
 //! - Thesis/SI-calibrated v3.4 prose compiler (`decoder`)
+//! - Transport-agnostic encoder + self-correction loop (`encoder`)
 
 pub mod decoder;
+pub mod encoder;
 pub mod parser;
 pub mod phrases;
 pub mod prompts;
@@ -14,9 +16,14 @@ pub mod validator;
 pub use decoder::{
     decode_dsl, decode_dsl_with_table, rehydrate_prose, DecoderOptions, ReagentTableEntry,
 };
+pub use encoder::{
+    auto_format_protocol, build_user_prompt, encode_protocol, extract_reagents, quick_validate,
+    AutoFormatResult, EncoderOptions, EncoderResult, LlmRequest, DEFAULT_MODEL,
+    MAX_CORRECTION_ATTEMPTS, MIN_PROTOCOL_CHARS,
+};
 pub use parser::{
-    clean_dsl_response, is_snapai_dsl, parse_amounts_from_header, parse_dsl, parse_purification,
-    parse_reaction_steps, parse_setup, parse_workup_steps, snapai_to_protocol_ir, DslStep,
+    clean_dsl_response, compact_dsl_to_protocol_ir, is_compact_dsl, parse_amounts_from_header,
+    parse_dsl, parse_purification, parse_reaction_steps, parse_setup, parse_workup_steps, DslStep,
     DslStepKind, ParsedDsl, ParsedReagentEntry, PurificationInfo, SetupInfo,
 };
 pub use phrases::{

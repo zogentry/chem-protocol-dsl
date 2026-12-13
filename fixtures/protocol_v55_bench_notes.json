@@ -1,0 +1,44 @@
+[
+  {
+    "id": "photochem_singlet_o2",
+    "title": "Cryogenic Photochemistry with Concurrent O2 Sparge",
+    "notes": "Dissolved 2,3-dimethyl-2-butene (252 mg, 3.00 mmol, 1.00 equiv) and Rose Bengal (30 mg, 0.03 mmol, 0.01 equiv) in hexanes (15 mL, 0.2 M) inside a long quartz tube fitted with a rubber septum. Sparged with N2, cooled to -78 C, then irradiated with a 400 nm LED while sparging with O2 for 1 h (monitored by TLC). Loaded the crude reaction mixture directly onto a silica gel column and eluted with 10-25% Et2O/hexanes to give the allylic hydroperoxide (278 mg, 80%) as a white foam.",
+    "expect_valid": true
+  },
+  {
+    "id": "ozonolysis_thiourea_azeotrope",
+    "title": "Low-Temperature Ozonolysis with Thiourea Reduction and Toluene Azeotrope",
+    "notes": "1-Decene (1.40 g, 10.0 mmol, 1.00 equiv) in 4:1 DCM/MeOH (50 mL, 0.2 M) was cooled to -78 C and sparged with O3 until a persistent blue color appeared (monitored by TLC), then sparged with N2 to purge excess ozone. Treated with thiourea (913 mg, 12.0 mmol, 1.20 equiv) and sonicated for 15 min, filtered, then concentrated and azeotroped with toluene at 40 C (3x). Flash silica chromatography (5-15% EtOAc/hexanes) afforded nonanal (1.15 g, 81%) as a colorless oil.",
+    "expect_valid": true
+  },
+  {
+    "id": "cryo_lda_rochelle_net3",
+    "title": "Cryogenic LDA Alkylation with Rochelle Workup and NEt3-Buffered Column",
+    "notes": "Flame-dried 100 mL rbf under N2 charged with cyclohexanone (981 mg, 10.0 mmol, 1.00 equiv) in dry THF (50 mL, 0.2 M) and cooled to -78 C. Added LDA (2.0 M in THF, 6.0 mL, 12.0 mmol, 1.20 equiv) dropwise over 15 min and stirred 30 min at -78 C. Added benzyl bromide (1.71 g, 10.0 mmol, 1.00 equiv), warmed to rt and stirred 2 h (TLC). Quenched with Rochelle's salt solution and stirred 1 h, transferred to a separatory funnel, extracted with Et2O (3 x 50 mL), washed with brine, dried over MgSO4, filtered, concentrated, and stored at 4 C overnight. Flash silica chromatography using 10% EtOAc in hexanes containing 0.5% NEt3 gave 2-benzylcyclohexanone (1.58 g, 84%) as a colorless oil.",
+    "expect_valid": true
+  },
+  {
+    "id": "parr_hydrogenation_trituration",
+    "title": "High-Pressure Parr Hydrogenation with Portionwise Catalyst and Trituration",
+    "notes": "4-Nitroacetophenone (1.65 g, 10.0 mmol, 1.00 equiv) in MeOH (40 mL, 0.25 M) and 10% Pd/C (266 mg, 0.25 mmol Pd, 0.025 equiv) added portionwise in a Parr reactor. Pressurized to 50 psi H2 at 80 C and stirred for 6 h. Filtered through a pad of Celite, concentrated, and purified by trituration with Et2O to afford 4-aminoacetophenone (1.28 g, 95%) as a white solid.",
+    "expect_valid": true
+  },
+  {
+    "id": "telescoped_suzuki_hydrolysis",
+    "title": "Two-Step Telescoped Suzuki Coupling and LiOH Hydrolysis with Reverse-Phase Purification",
+    "notes": "Step 1: Ethyl 4-bromobenzoate (2.29 g, 10.0 mmol, 1.00 equiv), phenylboronic acid (1.46 g, 12.0 mmol, 1.20 equiv), Pd(dppf)Cl2 (366 mg, 0.50 mmol, 0.05 equiv), and K2CO3 (2.76 g, 20.0 mmol, 2.00 equiv) in 4:1 dioxane/H2O (50 mL, 0.2 M) under N2 were degassed by 3 freeze-pump-thaw cycles and heated at 80 C overnight (TLC). Diluted with water, extracted with EtOAc (3x), washed with brine, dried over Na2SO4, filtered, and concentrated. Step 2: Dissolved the crude material in THF (40 mL) at rt, added LiOH.H2O (1.26 g, 30.0 mmol, 3.00 equiv), stirred 4 h, cooled to 0 C, acidified with 2 M HCl until pH 2, extracted with EtOAc (3x), washed with brine, dried over Na2SO4, filtered, and concentrated. Reverse-phase flash chromatography (10-90% MeCN with 0.1% TFA / H2O with 0.1% TFA) afforded [1,1'-biphenyl]-4-carboxylic acid (1.74 g, 88%) as a white solid.",
+    "expect_valid": true
+  },
+  {
+    "id": "microwave_charcoal_coupling",
+    "title": "Microwave Buchwald-Hartwig Coupling with Charcoal Treatment and Brand Solvent Eluent",
+    "notes": "Sealed 20 mL microwave vial charged with 4-bromoanisole (935 mg, 5.0 mmol, 1.00 equiv), morpholine (653 mg, 7.5 mmol, 1.50 equiv), Pd2(dba)3 (92 mg, 0.10 mmol, 0.02 equiv), and NaOtBu (721 mg, 7.5 mmol, 1.50 equiv) in DMF (15 mL). Irradiated in a microwave reactor at 150 C for 30 min. Diluted with water, treated with activated charcoal, filtered, extracted with EtOAc (3x), washed with brine, dried over MgSO4, filtered, and concentrated. Flash silica chromatography using 10-40% \"Polar Express\"/hexanes afforded 4-(4-methoxyphenyl)morpholine (820 mg, 85%) as a pale-yellow oil.",
+    "expect_valid": true
+  },
+  {
+    "id": "nah_suspension_vacuum_distillation",
+    "title": "NaH Suspension Alkylation with Vacuum Distillation",
+    "notes": "Flame-dried 250 mL rbf under N2 charged with NaH (60% dispersion in mineral oil, 600 mg, 15.0 mmol, 1.50 equiv) suspended in anhydrous THF (40 mL) at 0 C. Added 1-butanol (741 mg, 10.0 mmol, 1.00 equiv) dropwise and stirred 30 min, then added allyl bromide (1.33 g, 11.0 mmol, 1.10 equiv) dropwise, warmed to rt and stirred 12 h. Quenched with sat. aq. NH4Cl, extracted with Et2O (3x), washed with brine, dried over Na2SO4, filtered, and concentrated. Vacuum distillation (bp 78-80 C) afforded 1-(allyloxy)butane (936 mg, 82%) as a colorless liquid.",
+    "expect_valid": true
+  }
+]

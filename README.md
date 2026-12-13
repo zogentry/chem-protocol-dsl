@@ -4,9 +4,9 @@
 
 Unconstrained LLM extraction routinely emits syntactically valid JSON containing physically impossible chemistry—yields over 100%, mismatched masses vs. millimoles, contradictory equivalences, hallucinated CAS checksums, or unsealed reactions heated past their solvent's boiling point. `chem-protocol-dsl` pairs a strongly typed Intermediate Representation (`ProtocolIr`) and lossless canonical `.dsl` syntax with a deterministic stoichiometry/thermodynamics validator ("semantic Zod") and a deterministic ACS/JACS Supporting Information (SI) prose compiler.
 
-## Use With Any Fresh LLM (Exposed SnapAI DSL v5.5 Prompt)
+## Use With Any Fresh LLM (Exposed Protocol DSL v5.5 Prompt)
 
-Point any LLM or agent directly at **[`prompts/extract-protocol-dsl.md`](prompts/extract-protocol-dsl.md)** (or raw **[`prompts/snapai-dsl-v5.5.txt`](prompts/snapai-dsl-v5.5.txt)** via `cargo run --bin chem-protocol-dsl -- prompt`). It includes the complete **767-line SnapAI DSL v5.5** specification:
+Point any LLM or agent directly at **[`prompts/extract-protocol-dsl.md`](prompts/extract-protocol-dsl.md)** (or raw **[`prompts/protocol-dsl-v5.5.txt`](prompts/protocol-dsl-v5.5.txt)** via `cargo run --bin chem-protocol-dsl -- prompt`). It includes the complete **767-line Protocol DSL v5.5** specification:
 
 - **Formal BNF grammar + 31 core rules + 13 worked examples + 24-item self-check checklist**
 - **Photochemistry & specialized glassware:** `hv-blue`, `hv-green`, `hv-365nm`, `hv-400nm_sparge-O2_stir60` (concurrent singlet $\text{O}_2$ sparge), stackable descriptors (`long-quartz-tube`, `~rbf-250ml-/water/_(n2)`), freeze-pump-thaw (`fpt-3`), gas balloons (`H2-balloon`), Parr/bomb/autoclave high-pressure (`H2-50psi-80C`), and microwave (`_microwave150_stir30`)
@@ -18,16 +18,16 @@ Point any LLM or agent directly at **[`prompts/extract-protocol-dsl.md`](prompts
 ```text
   Free-form bench notes / literature prose / LLM output
          │
-         ├──► prompts/snapai-dsl-v5.5.txt      (767-line SnapAI DSL v5.5 LLM prompt)
-         ├──► snapai::parse_dsl()              (REAGENTS: / SETUP_ / REACTION_ / WORKUP_ / PURIFICATION_)
-         ├──► snapai::validate_dsl_with_chemistry()
+         ├──► prompts/protocol-dsl-v5.5.txt      (767-line Protocol DSL v5.5 LLM prompt)
+         ├──► protocol_dsl::parse_dsl()          (REAGENTS: / SETUP_ / REACTION_ / WORKUP_ / PURIFICATION_)
+         ├──► protocol_dsl::validate_dsl_with_chemistry()
          │      • Full v5.5 grammar, vessel, photochem, stock-solution, workup & purification checks
          │      • Bridges to ProtocolIr for 44-solvent boiling-point, yield & stoichiometry checks
          │
          ├──► FAIL ─► build_correction_prompt() ─► LLM self-correction loop (up to 2 passes)
-         └──► PASS ─► snapai::decode_dsl_with_table() ─► Thesis/SI-calibrated ACS/JACS prose
-                                                       (phase detection, T2 stock-solution merging,
-                                                        Oxford comma, Unicode subscripts & minus signs)
+         └──► PASS ─► protocol_dsl::decode_dsl_with_table() ─► Thesis/SI-calibrated ACS/JACS prose
+                                                               (phase detection, T2 stock-solution merging,
+                                                                Oxford comma, Unicode subscripts & minus signs)
 ```
 
 *(The crate also includes the typed `ProtocolIr` Draft 2020-12 JSON Schema, `@version` canonical `.dsl`, 15 deterministic stoichiometry/CAS/thermodynamic checks, and offline eval harness.)*
@@ -37,38 +37,38 @@ Point any LLM or agent directly at **[`prompts/extract-protocol-dsl.md`](prompts
 All core tests, fixtures, and offline benchmarks run **100% offline with zero API keys**:
 
 ```bash
-# Run all offline Rust unit, SnapAI DSL v5.5, round-trip, and evaluation tests
+# Run all offline Rust unit, Protocol DSL v5.5, round-trip, and evaluation tests
 cargo test --locked
 
-# Print the full 767-line SnapAI DSL v5.5 system prompt for any fresh LLM or agent
+# Print the full 767-line Protocol DSL v5.5 system prompt for any fresh LLM or agent
 cargo run --locked --bin chem-protocol-dsl -- prompt
 
 # Print the validator self-correction prompt
 cargo run --locked --bin chem-protocol-dsl -- correction-prompt
 
-# Validate a SnapAI DSL v5.5 or canonical .dsl / JSON IR file (exits 0 on valid, 1 on errors)
+# Validate a Protocol DSL v5.5 or canonical .dsl / JSON IR file (exits 0 on valid, 1 on errors)
 cargo run --locked --bin chem-protocol-dsl -- validate fixtures/suzuki_coupling.dsl
 
 # Run the semantic critic against an intentionally flawed procedure (exits 1)
 cargo run --locked --bin chem-protocol-dsl -- validate fixtures/invalid_over_yield.dsl
 
-# Compile a validated SnapAI DSL v5.5 or ProtocolIr file into ACS/JACS SI prose
+# Compile a validated Protocol DSL v5.5 or ProtocolIr file into ACS/JACS SI prose
 cargo run --locked --bin chem-protocol-dsl -- si fixtures/suzuki_coupling.dsl
 
 # Run the offline comparison benchmark (Raw LLM vs. Structured JSON vs. DSL + Critic)
 cargo run --locked --bin chem-protocol-eval -- --verify-fixtures
 
-# Opt-in live LLM evaluation (SnapAI DSL v5.5 + validator self-correction + SI compiler)
+# Opt-in live LLM evaluation (Protocol DSL v5.5 + validator self-correction + SI compiler)
 XAI_API_KEY=... node scripts/eval-live-llm.mjs --show-dsl --emit-si
 ```
 
-## End-to-End Example: Photochemistry Bench Notes → SnapAI DSL v5.5 → SI Prose
+## End-to-End Example: Photochemistry Bench Notes → Protocol DSL v5.5 → SI Prose
 
-**1. Bench notes (`fixtures/snapai_v55_bench_notes.json`):**
+**1. Bench notes (`fixtures/protocol_v55_bench_notes.json`):**
 
 > `Dissolved 2,3-dimethyl-2-butene (252 mg, 3.0 mmol, 1.00 equiv) and Rose Bengal (30 mg, 0.03 mmol, 0.01 equiv) in hexanes (15 mL, 0.2 M) inside a long quartz tube fitted with a rubber septum. Sparged with N2, cooled to -78 C, then irradiated with a 400 nm LED while sparging with O2 for 1 h (monitored by TLC). Loaded the crude reaction mixture directly onto a silica gel column and eluted with 10-25% Et2O/hexanes to give the allylic hydroperoxide (278 mg, 80%) as a white foam.`
 
-**2. Validated SnapAI DSL v5.5 (`validate`):**
+**2. Validated Protocol DSL v5.5 (`validate`):**
 
 ```text
 REAGENTS:
@@ -87,7 +87,7 @@ PURIFICATION_load-direct|Et2O/hex-10to25%|product-white-foam
 
 > To a long quartz test tube equipped with a stir bar and a rubber septum was added 2,3-dimethyl-2-butene (252 mg, 3.00 mmol, 1.00 Eq.) followed by hexanes (15 mL, 0.2 M). Rose Bengal (30 mg, 0.03 mmol, 0.01 Eq.) was added at room temperature. The solution was sparged with N₂. The reaction mixture was cooled to −78 °C. The reaction mixture was irradiated with 400 nm light while sparging with O₂ for 1 h. The crude mixture was loaded directly onto a silica gel column and eluted with 10–25% Et₂O/hexanes affording allylic hydroperoxide (278 mg, 80% yield) as a white foam.
 
-*(Run `decode` to bridge SnapAI DSL v5.5 into typed `ProtocolIr` JSON, or `markdown` for a notebook stoichiometry table.)*
+*(Run `decode` to bridge Protocol DSL v5.5 into typed `ProtocolIr` JSON, or `markdown` for a notebook stoichiometry table.)*
 
 ## Semantic Critic Output (`validate --json` / `format_llm_feedback`)
 

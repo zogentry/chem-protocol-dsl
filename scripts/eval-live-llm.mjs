@@ -3,9 +3,9 @@
  * Opt-in live LLM evaluation harness for chem-protocol-dsl:
  *
  * Modes:
- *   - Default (`--snapai`): tests the full SnapAI DSL v5.5 system prompt +
+ *   - Default (`--compact`): tests the full Protocol DSL v5.5 system prompt +
  *     deterministic Rust validator + self-correction loop (up to 2 passes) +
- *     v3.4 thesis/SI prose compiler against `fixtures/snapai_v55_bench_notes.json`.
+ *     v3.4 thesis/SI prose compiler against `fixtures/protocol_v55_bench_notes.json`.
  *   - `--json-ir`: tests Draft 2020-12 JSON Schema extraction + critic loop
  *     against `fixtures/procedures.json` (or `fixtures/messy_bench_notes.json` with `--messy`).
  *
@@ -114,11 +114,11 @@ function compileSiFile(content, ext) {
 
 if (!runJsonIr) {
   // =========================================================================
-  // SNAPAI DSL v5.5 MODE (verbatim 767-line prompt + validator self-correction + v3.4 SI compiler)
+  // PROTOCOL DSL v5.5 MODE (verbatim 767-line prompt + validator self-correction + v3.4 SI compiler)
   // =========================================================================
   const systemPrompt = runCli(["prompt"]);
   const correctionTpl = runCli(["correction-prompt"]);
-  const fixtureName = "snapai_v55_bench_notes.json";
+  const fixtureName = "protocol_v55_bench_notes.json";
   const items = JSON.parse(
     fs.readFileSync(path.join(root, "fixtures", fixtureName), "utf8"),
   );
@@ -171,7 +171,7 @@ if (!runJsonIr) {
   }
 
   console.log(
-    `\nLive SnapAI DSL v5.5 Summary (${model}, ${fixtureName}): 1-shot ${passedFirst}/${items.length}, with self-correction ${passedLoop}/${items.length}`,
+    `\nLive Protocol DSL v5.5 Summary (${model}, ${fixtureName}): 1-shot ${passedFirst}/${items.length}, with self-correction ${passedLoop}/${items.length}`,
   );
   if (passedLoop < items.length) {
     process.exit(1);

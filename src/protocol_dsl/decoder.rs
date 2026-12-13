@@ -1,5 +1,4 @@
-//! Thesis/SI-quality SnapAI DSL v5.5 -> prose compiler ported faithfully from
-//! `DslDecoder.service.ts` (v3.4) and `auto-format-protocol/index.ts`.
+//! Thesis/SI-quality Protocol DSL v5.5 -> prose compiler.
 
 use super::parser::{
     parse_dsl, parse_purification, parse_reaction_steps, parse_setup, parse_workup_steps,
@@ -25,6 +24,8 @@ pub struct ReagentTableEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equiv: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concentration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     /// Optional explicit phase hint: `"soluble"`, `"insoluble"`, or `"stock"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,7 +43,7 @@ pub struct DecoderOptions {
     pub compound_number: Option<String>,
 }
 
-/// Decode a SnapAI DSL v5.5 string into thesis/SI-quality experimental prose.
+/// Decode a Protocol DSL v5.5 string into thesis/SI-quality experimental prose.
 pub fn decode_dsl(
     dsl: &str,
     reagent_table: &BTreeMap<String, ReagentTableEntry>,
@@ -54,7 +55,7 @@ pub fn decode_dsl(
     Ok(generate_prose_internal(dsl, reagent_table, options))
 }
 
-/// Decode a SnapAI DSL v5.5 string, automatically extracting amounts from either
+/// Decode a Protocol DSL v5.5 string, automatically extracting amounts from either
 /// the supplied reagent table OR parenthesized amounts in the `REAGENTS:` header.
 pub fn decode_dsl_with_table(
     dsl: &str,
@@ -64,7 +65,7 @@ pub fn decode_dsl_with_table(
     let mut table = BTreeMap::new();
     let parsed = parse_dsl(dsl);
 
-    // Seed from DSL header amounts (self-contained SnapAI v5.5 mode)
+    // Seed from DSL header amounts (self-contained Protocol DSL v5.5 mode)
     for (ref_key, entry) in &parsed.reagents {
         let is_solv = ref_key.starts_with("solv");
         let te = ReagentTableEntry {
@@ -72,10 +73,15 @@ pub fn decode_dsl_with_table(
             amount: entry.amount.clone().or_else(|| entry.volume.clone()),
             mmol: entry.mmol.as_deref().and_then(|s| s.parse::<f64>().ok()),
             equiv: entry.equiv.as_deref().and_then(|s| s.parse::<f64>().ok()),
+            concentration: entry.concentration.clone(),
             role: is_solv.then(|| "solvent".to_owned()),
             phase: None,
         };
-        if te.amount.is_some() || te.mmol.is_some() || te.equiv.is_some() {
+        if te.amount.is_some()
+            || te.mmol.is_some()
+            || te.equiv.is_some()
+            || te.concentration.is_some()
+        {
             table.insert(ref_key.clone(), te.clone());
             table.insert(entry.name.clone(), te);
         }
@@ -170,6 +176,7 @@ fn generate_prose_internal(
             || entry.volume.is_some()
             || entry.mmol.is_some()
             || entry.equiv.is_some()
+            || entry.concentration.is_some()
         {
             header_had_amounts = true;
             effective_table
@@ -179,6 +186,7 @@ fn generate_prose_internal(
                     amount: entry.amount.clone().or_else(|| entry.volume.clone()),
                     mmol: entry.mmol.as_deref().and_then(|s| s.parse::<f64>().ok()),
                     equiv: entry.equiv.as_deref().and_then(|s| s.parse::<f64>().ok()),
+                    concentration: entry.concentration.clone(),
                     role: ref_key.starts_with("solv").then(|| "solvent".to_owned()),
                     phase: None,
                 });
@@ -625,13 +633,24 @@ fn generate_reaction_prose(
             continue;
         }
 
-        // Mid-reaction sparging: sparge-n2_stir5
+        // Mid-reaction sparging: sparge-n2_stir5 or sparge-O3_until-"persistent blue color"
         if let Some(rest) = s.strip_prefix("sparge-") {
             let mut parts = rest.split('_');
             let gas_raw = parts.next().unwrap_or("");
             let gas = lookup_atmosphere(gas_raw).unwrap_or(gas_raw);
-            let dur = parts.find_map(parse_duration_token);
+            let mut dur: Option<String> = None;
+            let mut until_endpoint: Option<String> = None;
+            for seg in parts {
+                if let Some(ep) = parse_until_endpoint(seg) {
+                    until_endpoint = Some(ep);
+                } else if dur.is_none() {
+                    dur = parse_duration_token(seg);
+                }
+            }
             let mut sent = format!("The reaction mixture was sparged with {gas}");
+            if let Some(ep) = until_endpoint {
+                sent.push_str(&format!(" until {ep}"));
+            }
             if let Some(d) = dur {
                 if d == "overnight" {
                     sent.push_str(" overnight");
@@ -688,8 +707,7 @@ fn generate_reaction_prose(
 
         // Treatment / load / store / dilute / conc-##C in reaction
         if let Some(rest) = s.strip_prefix("treat-") {
-            let expanded = expand_solvent(rest, reagents, Some(reagent_table));
-            sentences.push(format!("The mixture was treated with {expanded}."));
+            sentences.push(format_treat_sentence(rest, reagents));
             continue;
         }
         if let Some(rest) = s.strip_prefix("load-") {
@@ -807,6 +825,56 @@ fn generate_workup_prose(
     let mut wash_ops: Vec<String> = Vec::new();
     let mut final_ops: Vec<String> = Vec::new();
     let mut in_sep_funnel = false;
+    let mut had_transfer_or_wash = false;
+
+    fn flush_transfer_and_washes(
+        has_transfer: &mut bool,
+        transfer_solvent: &mut String,
+        transfer_volume: &mut String,
+        wash_ops: &mut Vec<String>,
+        sentences: &mut Vec<String>,
+    ) {
+        if !*has_transfer && wash_ops.is_empty() {
+            return;
+        }
+        let mut parts = Vec::new();
+        if *has_transfer {
+            if transfer_solvent.is_empty() {
+                parts.push("transferred to a separatory funnel".to_owned());
+            } else {
+                parts.push(format!(
+                    "transferred to a separatory funnel with {transfer_solvent}{transfer_volume}"
+                ));
+            }
+            *has_transfer = false;
+            transfer_solvent.clear();
+            transfer_volume.clear();
+        }
+        parts.append(wash_ops);
+        if !parts.is_empty() {
+            sentences.push(format!("The mixture was {}.", serialize_list(&parts)));
+        }
+    }
+
+    fn flush_final_ops(
+        final_ops: &mut Vec<String>,
+        extract_count: u64,
+        had_transfer_or_wash: bool,
+        sentences: &mut Vec<String>,
+    ) {
+        if final_ops.is_empty() {
+            return;
+        }
+        let subject = if extract_count > 1 {
+            "The combined organic layers were"
+        } else if extract_count == 1 || had_transfer_or_wash {
+            "The organic layer was"
+        } else {
+            "The mixture was"
+        };
+        let drained = std::mem::take(final_ops);
+        sentences.push(format!("{subject} {}.", serialize_list(&drained)));
+    }
 
     for raw_step in steps {
         let step = raw_step.trim();
@@ -861,6 +929,7 @@ fn generate_workup_prose(
         if let Some(rest) = step.strip_prefix("transfer-") {
             let (dest, vol_opt) = split_trailing_volume(rest);
             has_transfer = true;
+            had_transfer_or_wash = true;
             in_sep_funnel = true;
             if matches!(dest.to_ascii_lowercase().as_str(), "sepfunnel" | "sep") {
                 transfer_solvent.clear();
@@ -874,6 +943,19 @@ fn generate_workup_prose(
 
         // Storage: store-4C_overnight, store-freezer
         if let Some(rest) = step.strip_prefix("store-") {
+            flush_transfer_and_washes(
+                &mut has_transfer,
+                &mut transfer_solvent,
+                &mut transfer_volume,
+                &mut wash_ops,
+                &mut sentences,
+            );
+            flush_final_ops(
+                &mut final_ops,
+                extract_count,
+                had_transfer_or_wash,
+                &mut sentences,
+            );
             let (place_raw, dur) = split_first_duration(rest);
             let place = if let Some(num) = place_raw.strip_suffix('C') {
                 format_temperature(num)
@@ -895,6 +977,15 @@ fn generate_workup_prose(
 
         // Bare extract resilience (from DslDecoder.service.test.ts)
         if step == "extract" || step == "ext" {
+            if has_transfer {
+                flush_transfer_and_washes(
+                    &mut has_transfer,
+                    &mut transfer_solvent,
+                    &mut transfer_volume,
+                    &mut wash_ops,
+                    &mut sentences,
+                );
+            }
             extract_count = extract_count.max(1);
             in_sep_funnel = true;
             sentences.push("The reaction mixture was extracted.".to_owned());
@@ -906,6 +997,15 @@ fn generate_workup_prose(
             .strip_prefix("extract-")
             .or_else(|| step.strip_prefix("ext-"))
         {
+            if has_transfer {
+                flush_transfer_and_washes(
+                    &mut has_transfer,
+                    &mut transfer_solvent,
+                    &mut transfer_volume,
+                    &mut wash_ops,
+                    &mut sentences,
+                );
+            }
             let (before_x, times) = split_trailing_repeat(rest);
             let (solv_tok, vol_opt) = split_trailing_volume(before_x);
             let solv = expand_solvent(solv_tok, reagents, None);
@@ -922,6 +1022,15 @@ fn generate_workup_prose(
         if let Some(rest) = step.strip_prefix("partition-") {
             let parts: Vec<&str> = rest.split('-').collect();
             if parts.len() >= 2 {
+                if has_transfer {
+                    flush_transfer_and_washes(
+                        &mut has_transfer,
+                        &mut transfer_solvent,
+                        &mut transfer_volume,
+                        &mut wash_ops,
+                        &mut sentences,
+                    );
+                }
                 let aq = expand_aqueous_token(parts[0], reagents);
                 let org = expand_solvent(parts[parts.len() - 1], reagents, None);
                 sentences.push(format!(
@@ -944,6 +1053,7 @@ fn generate_workup_prose(
             let vol_phrase = format_vol_and_repeat(vol_opt.as_deref(), times);
             if in_sep_funnel {
                 wash_ops.push(format!("washed with {expanded}{vol_phrase}"));
+                had_transfer_or_wash = true;
             } else {
                 sentences.push(format!(
                     "The mixture was washed with {expanded}{vol_phrase}."
@@ -1036,33 +1146,19 @@ fn generate_workup_prose(
         }
     }
 
-    if has_transfer || !wash_ops.is_empty() {
-        let mut parts = Vec::new();
-        if has_transfer {
-            if transfer_solvent.is_empty() {
-                parts.push("transferred to a separatory funnel".to_owned());
-            } else {
-                parts.push(format!(
-                    "transferred to a separatory funnel with {transfer_solvent}{transfer_volume}"
-                ));
-            }
-        }
-        parts.extend(wash_ops);
-        if !parts.is_empty() {
-            sentences.push(format!("The mixture was {}.", serialize_list(&parts)));
-        }
-    }
-
-    if !final_ops.is_empty() {
-        let subject = if extract_count > 1 {
-            "The combined organic layers were"
-        } else if extract_count == 1 || has_transfer {
-            "The organic layer was"
-        } else {
-            "The mixture was"
-        };
-        sentences.push(format!("{subject} {}.", serialize_list(&final_ops)));
-    }
+    flush_transfer_and_washes(
+        &mut has_transfer,
+        &mut transfer_solvent,
+        &mut transfer_volume,
+        &mut wash_ops,
+        &mut sentences,
+    );
+    flush_final_ops(
+        &mut final_ops,
+        extract_count,
+        had_transfer_or_wash,
+        &mut sentences,
+    );
 
     sentences
 }
@@ -1105,7 +1201,7 @@ fn generate_purification_prose(
                 "Purification was accomplished by distillation".to_owned()
             };
             if let Some(bp_pos) = method.find("-bp") {
-                let bp = &method[bp_pos + 3..];
+                let bp = format_bp_range(&method[bp_pos + 3..]);
                 phrase.push_str(&format!(" (bp {bp} \u{00B0}C)"));
             }
         }
@@ -1128,7 +1224,7 @@ fn generate_purification_prose(
             && !phrase.is_empty()
             && !phrase.starts_with("The crude mixture was loaded directly")
         {
-            phrase = format!("The crude mixture was loaded directly onto the column; {phrase}");
+            phrase = format!("The crude mixture was loaded directly onto the column. {phrase}");
         }
     }
 
@@ -1170,7 +1266,12 @@ fn generate_purification_prose(
     }
 
     if !phrase.is_empty() {
-        phrase.push_str(&format!(" affording {}.", product_parts.join(" ")));
+        let verb = if phrase.starts_with("Recrystallization") || phrase.starts_with("Trituration") {
+            "afforded"
+        } else {
+            "affording"
+        };
+        phrase.push_str(&format!(" {verb} {}.", product_parts.join(" ")));
         vec![phrase]
     } else if purif.appearance.as_deref().is_some_and(|a| a != "unknown") {
         vec![format!(
@@ -1180,6 +1281,30 @@ fn generate_purification_prose(
     } else {
         Vec::new()
     }
+}
+
+fn format_bp_range(raw: &str) -> String {
+    let cleaned =
+        if raw.ends_with('C') && raw.len() >= 2 && raw.as_bytes()[raw.len() - 2].is_ascii_digit() {
+            &raw[..raw.len() - 1]
+        } else {
+            raw
+        };
+    let chars: Vec<char> = cleaned.chars().collect();
+    let mut out = String::with_capacity(cleaned.len() + 4);
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == '-'
+            && i > 0
+            && i + 1 < chars.len()
+            && chars[i - 1].is_ascii_digit()
+            && chars[i + 1].is_ascii_digit()
+        {
+            out.push('\u{2013}');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 // ============================================================================
@@ -1310,6 +1435,15 @@ fn format_temp_change_sentence(step: &str, subject: &str) -> String {
     }
 }
 
+fn parse_until_endpoint(seg: &str) -> Option<String> {
+    let ep = seg.strip_prefix("until-")?;
+    Some(
+        ep.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .map_or_else(|| ep.replace('-', " "), str::to_owned),
+    )
+}
+
 fn format_treat_sentence(rest: &str, reagents: &BTreeMap<String, ParsedReagentEntry>) -> String {
     let mut sonicate_mins: Option<u64> = None;
     let mut until_endpoint: Option<String> = None;
@@ -1322,11 +1456,7 @@ fn format_treat_sentence(rest: &str, reagents: &BTreeMap<String, ParsedReagentEn
                 continue;
             }
         }
-        if let Some(ep) = seg.strip_prefix("until-") {
-            let clean = ep
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .map_or_else(|| ep.replace('-', " "), str::to_owned);
+        if let Some(clean) = parse_until_endpoint(seg) {
             until_endpoint = Some(clean);
             continue;
         }
@@ -1338,6 +1468,8 @@ fn format_treat_sentence(rest: &str, reagents: &BTreeMap<String, ParsedReagentEn
         "activated charcoal".to_owned()
     } else if base.strip_prefix('R').is_some_and(is_digits) {
         expand_solvent(&base, reagents, None)
+    } else if let Some(known) = lookup_quench_reagent(&base) {
+        known.to_owned()
     } else {
         base.replace('-', " ")
     };
@@ -1376,10 +1508,23 @@ fn format_eluent_phase(raw: &str, reagents: &BTreeMap<String, ParsedReagentEntry
         let inner = &trimmed[1..trimmed.len() - 1];
         if let Some((solv, additive)) = inner.split_once('-') {
             let solv_fmt = expand_solvent(solv, reagents, None);
-            return format!("{solv_fmt} with {}", apply_subscripts(additive));
+            return format!("{solv_fmt} with {}", format_eluent_additive(additive));
         }
     }
     expand_solvent(trimmed, reagents, None)
+}
+
+fn format_eluent_additive(raw: &str) -> String {
+    let sub = apply_subscripts(raw);
+    let chars: Vec<char> = sub.chars().collect();
+    let mut out = String::with_capacity(sub.len() + 2);
+    for (i, &ch) in chars.iter().enumerate() {
+        out.push(ch);
+        if ch == '%' && chars.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
+            out.push(' ');
+        }
+    }
+    out
 }
 
 fn is_stock_solution_addition(step: &str) -> bool {
@@ -1404,6 +1549,11 @@ fn is_simple_reagent_addition(step: &str) -> bool {
 }
 
 fn format_stock_label(reag_name: &str, conc: Option<&str>, solv_fmt: &str) -> String {
+    if let Some(open) = reag_name.rfind(" (") {
+        if reag_name.ends_with(')') && reag_name[open + 2..reag_name.len() - 1].contains("M in ") {
+            return reag_name.to_owned();
+        }
+    }
     match conc {
         Some(c) => {
             if let Some(open) = reag_name.rfind(" (") {
@@ -1543,7 +1693,9 @@ fn emit_multi_reagent_addition(
     include_amounts: bool,
     sentences: &mut Vec<String>,
 ) {
-    let mut names = Vec::new();
+    let mut all_items = Vec::new();
+    let mut solvents = Vec::new();
+    let mut solutes = Vec::new();
     let mut manner: Option<String> = None;
     let mut dur: Option<String> = None;
     let mut temp: Option<String> = None;
@@ -1554,16 +1706,51 @@ fn emit_multi_reagent_addition(
         let mut segs = bare.split('_');
         let base = segs.next().unwrap_or("");
         let dry = if is_dry { "anhydrous " } else { "" };
-        if base.strip_prefix('R').is_some_and(is_digits) {
-            names.push(format!(
+        if base == "solv" || base.strip_prefix("solv").is_some_and(is_digits) {
+            let item = format!(
+                "{dry}{}",
+                expand_solvent_with_amount(base, reagents, reagent_table, include_amounts)
+            );
+            solvents.push(item.clone());
+            all_items.push(item);
+        } else if base.contains('/')
+            && base.split('/').all(|s| {
+                let p = s.trim_start_matches('~');
+                p == "solv" || p.strip_prefix("solv").is_some_and(is_digits)
+            })
+        {
+            let joined = base
+                .split('/')
+                .map(|s| {
+                    let part_dry = if s.starts_with('~') { "anhydrous " } else { "" };
+                    format!(
+                        "{part_dry}{}",
+                        expand_solvent(s.trim_start_matches('~'), reagents, Some(reagent_table))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            let item = format!("{dry}{joined}");
+            solvents.push(item.clone());
+            all_items.push(item);
+        } else if base == "crude" {
+            let item = "the crude material".to_owned();
+            solutes.push(item.clone());
+            all_items.push(item);
+        } else if base.strip_prefix('R').is_some_and(is_digits) {
+            let item = format!(
                 "{dry}{}",
                 expand_reagent_with_amount(base, reagents, reagent_table, include_amounts)
-            ));
+            );
+            solutes.push(item.clone());
+            all_items.push(item);
         } else {
-            names.push(format!(
+            let item = format!(
                 "{dry}{}",
                 expand_solvent(base, reagents, Some(reagent_table))
-            ));
+            );
+            solutes.push(item.clone());
+            all_items.push(item);
         }
         for seg in segs {
             if let Some(m) = format_delivery_modifier(seg) {
@@ -1576,8 +1763,17 @@ fn emit_multi_reagent_addition(
         }
     }
 
-    let verb = if names.len() > 1 { "were" } else { "was" };
-    let mut sent = format!("{} {verb} added", capitalize(&serialize_list(&names)));
+    let mut sent = if !solvents.is_empty() && !solutes.is_empty() {
+        let verb = if solutes.len() > 1 { "were" } else { "was" };
+        format!(
+            "{} {verb} dissolved in {}",
+            capitalize(&serialize_list(&solutes)),
+            serialize_list(&solvents)
+        )
+    } else {
+        let verb = if all_items.len() > 1 { "were" } else { "was" };
+        format!("{} {verb} added", capitalize(&serialize_list(&all_items)))
+    };
     if let Some(m) = manner {
         sent.push_str(&format!(" {m}"));
     }
@@ -1914,6 +2110,12 @@ fn expand_reagent_with_amount(
 
 fn format_amount(entry: &ReagentTableEntry) -> String {
     let mut parts = Vec::new();
+    if let Some(conc) = &entry.concentration {
+        let t = conc.trim();
+        if !t.is_empty() {
+            parts.push(t.to_owned());
+        }
+    }
     if let Some(amt) = &entry.amount {
         let t = amt.trim();
         let has_unit = ["mg", "g", "kg", "\u{00B5}g", "ml", "l", "\u{00B5}l"]
@@ -1932,7 +2134,11 @@ fn format_amount(entry: &ReagentTableEntry) -> String {
     }
     if let Some(equiv) = entry.equiv {
         if equiv > 0.0 {
-            parts.push(format!("{equiv:.2} Eq."));
+            if equiv < 0.1 && ((equiv * 100.0).round() - equiv * 100.0).abs() > 1e-4 {
+                parts.push(format!("{equiv:.3} Eq."));
+            } else {
+                parts.push(format!("{equiv:.2} Eq."));
+            }
         }
     }
     parts.join(", ")

@@ -9,8 +9,8 @@ pub mod catalog;
 pub mod dsl;
 pub mod eval;
 pub mod ir;
+pub mod protocol_dsl;
 pub mod si;
-pub mod snapai;
 pub mod units;
 pub mod validator;
 
@@ -29,14 +29,17 @@ pub use ir::{
     ProtocolSection, ReactionRole, ReagentSpec, StepOp, StepSpec, YieldSpec,
     PROTOCOL_SECTION_ORDER, SCHEMA_VERSION,
 };
-pub use si::render_si_prose;
-pub use snapai::{
-    build_correction_prompt, clean_dsl_response, decode_dsl, decode_dsl_with_table, format_issues,
-    is_snapai_dsl, parse_dsl as parse_snapai_dsl, rehydrate_prose, snapai_to_protocol_ir,
-    validate_dsl as validate_snapai_dsl, validate_dsl_with_chemistry, validate_partial_dsl,
-    DecoderOptions, DslIssueSeverity, DslValidationIssue, DslValidationResult, ParsedDsl,
-    ReagentTableEntry, ValidatorOptions, CORRECTION_PROMPT, DSL_SYSTEM_PROMPT_V55,
+pub use protocol_dsl::{
+    auto_format_protocol, build_correction_prompt, build_user_prompt, clean_dsl_response,
+    compact_dsl_to_protocol_ir, decode_dsl, decode_dsl_with_table, encode_protocol,
+    extract_reagents, format_issues, is_compact_dsl, parse_dsl as parse_compact_dsl,
+    quick_validate, rehydrate_prose, validate_dsl as validate_compact_dsl,
+    validate_dsl_with_chemistry, validate_partial_dsl, AutoFormatResult, DecoderOptions,
+    DslIssueSeverity, DslValidationIssue, DslValidationResult, EncoderOptions, EncoderResult,
+    LlmRequest, ParsedDsl, ReagentTableEntry, ValidatorOptions, CORRECTION_PROMPT, DEFAULT_MODEL,
+    DSL_SYSTEM_PROMPT_V55, MAX_CORRECTION_ATTEMPTS, MIN_PROTOCOL_CHARS,
 };
+pub use si::render_si_prose;
 pub use units::{
     ConversionError, DensityGPerMl, Equivalence, MassMg, MolarMassGPerMol, MolarityM, MolesMmol,
     Percent, Quantity, TemperatureC, VolumeMl,
