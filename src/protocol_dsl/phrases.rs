@@ -96,8 +96,8 @@ pub fn capitalize(s: &str) -> String {
 
 /// Format temperature for thesis/SI prose using the true minus sign (`−`, U+2212).
 ///
-/// Handles `"rt"`, `"roomtemp"`, `"room temperature"`, `"reflux"`, numeric values,
-/// and DSL double-dash negative syntax (`"--78"` -> `"−78 °C"`).
+/// Handles `"rt"`, `"roomtemp"`, `"room temperature"`, `"reflux"`, integer and decimal numeric
+/// values (with optional trailing `C`/`c`), and DSL double-dash negative syntax (`"--78"` -> `"−78 °C"`).
 #[must_use]
 pub fn format_temperature(temp: &str) -> String {
     let trimmed = temp.trim();
@@ -108,28 +108,48 @@ pub fn format_temperature(temp: &str) -> String {
     if lower == "reflux" {
         return "reflux".to_owned();
     }
-    let cleaned = if let Some(rest) = trimmed.strip_prefix("--") {
-        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+    let no_unit = if trimmed
+        .strip_suffix(['C', 'c'])
+        .is_some_and(|prefix| prefix.chars().last().is_some_and(|c| c.is_ascii_digit()))
+    {
+        &trimmed[..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let cleaned = if let Some(rest) = no_unit.strip_prefix("--") {
+        if !rest.is_empty() && !rest.starts_with('-') {
             format!("-{rest}")
         } else {
-            trimmed.to_owned()
+            no_unit.to_owned()
         }
     } else {
-        trimmed.to_owned()
+        no_unit.to_owned()
     };
     if let Ok(num) = cleaned.parse::<i64>() {
         let sign = if num < 0 { "\u{2212}" } else { "" };
         return format!("{sign}{} \u{00B0}C", num.unsigned_abs());
     }
+    let unsigned = cleaned.trim_start_matches(['-', '+']);
+    if !unsigned.is_empty()
+        && unsigned.chars().any(|c| c.is_ascii_digit())
+        && unsigned.chars().all(|c| c.is_ascii_digit() || c == '.')
+    {
+        if let Ok(val) = cleaned.parse::<f64>() {
+            if val.is_finite() {
+                if val == 0.0 {
+                    return "0 \u{00B0}C".to_owned();
+                }
+                let sign = if val < 0.0 { "\u{2212}" } else { "" };
+                return format!("{sign}{unsigned} \u{00B0}C");
+            }
+        }
+    }
     trimmed.to_owned()
 }
 
-/// Format a duration in minutes for thesis/SI prose (`30 min`, `1 h`, `1 h 30 min`, `overnight`).
+/// Format a duration in minutes for thesis/SI prose (`30 min`, `1 h`, `1 h 30 min`, `24 h`).
 #[must_use]
 pub fn format_minutes(mins: u64) -> String {
-    if mins >= 1440 {
-        return "overnight".to_owned();
-    }
     if mins >= 60 && mins.is_multiple_of(60) {
         return format!("{} h", mins / 60);
     }
@@ -236,16 +256,89 @@ pub fn lookup_vessel_phrase(vessel: &str) -> Option<&'static str> {
         "v" | "vial" => Some("vial"),
         "rbf" => Some("round-bottom flask"),
         "vessel" => Some("flask"),
-        "tube" => Some("test tube"),
+        "tube" | "test-tube" => Some("test tube"),
         "2nf" => Some("two-neck flask"),
         "3nf" => Some("three-neck flask"),
         "schlenk" => Some("Schlenk flask"),
         "bomb" => Some("pressure vessel"),
+        "pressure-flask" => Some("pressure flask"),
+        "erlenmeyer" => Some("Erlenmeyer flask"),
+        "beaker" => Some("beaker"),
         "parr" => Some("Parr reactor"),
         "autoclave" => Some("autoclave"),
         "microcentrifuge" => Some("microcentrifuge tube"),
         "nmrtube" | "nmr-tube" => Some("NMR tube"),
         _ => None,
+    }
+}
+
+/// Choose the English indefinite article (`"a"` or `"an"`) for a noun phrase.
+#[must_use]
+pub fn indefinite_article(phrase: &str) -> &'static str {
+    let trimmed = phrase.trim();
+    if trimmed.is_empty() {
+        return "a";
+    }
+    let first_word = trimmed
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .find(|s| !s.is_empty())
+        .unwrap_or(trimmed);
+
+    if first_word.starts_with('8') {
+        return "an";
+    }
+    for num_prefix in ["11", "18"] {
+        if let Some(rest) = first_word.strip_prefix(num_prefix) {
+            if rest.is_empty() || !rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return "an";
+            }
+        }
+    }
+
+    let letters: String = first_word
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    if !letters.is_empty()
+        && letters.chars().all(|c| c.is_ascii_uppercase())
+        && (letters.len() >= 2 || trimmed.starts_with(&format!("{letters}-")))
+    {
+        if matches!(
+            letters.as_bytes()[0],
+            b'A' | b'E' | b'F' | b'H' | b'I' | b'L' | b'M' | b'N' | b'O' | b'R' | b'S' | b'X'
+        ) {
+            return "an";
+        }
+        return "a";
+    }
+
+    let lower = first_word.to_ascii_lowercase();
+    if lower.starts_with("hour")
+        || lower.starts_with("honest")
+        || lower.starts_with("honor")
+        || lower.starts_with("heir")
+    {
+        return "an";
+    }
+    if lower == "one"
+        || lower.starts_with("once")
+        || lower.starts_with("uni")
+        || lower.starts_with("use")
+        || lower.starts_with("usu")
+        || lower.starts_with("util")
+        || lower.starts_with("urea")
+        || lower.starts_with("urethane")
+        || lower.starts_with("eu")
+    {
+        return "a";
+    }
+    if matches!(
+        lower.as_bytes().first(),
+        Some(b'a' | b'e' | b'i' | b'o' | b'u')
+    ) {
+        "an"
+    } else {
+        "a"
     }
 }
 

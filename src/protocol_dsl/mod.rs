@@ -23,14 +23,16 @@ pub use encoder::{
 };
 pub use parser::{
     clean_dsl_response, compact_dsl_to_protocol_ir, is_compact_dsl, parse_amounts_from_header,
-    parse_dsl, parse_purification, parse_reaction_steps, parse_setup, parse_workup_steps, DslStep,
-    DslStepKind, ParsedDsl, ParsedReagentEntry, PurificationInfo, SetupInfo,
+    parse_dsl, parse_duration_spec, parse_purification, parse_reaction_steps, parse_setup,
+    parse_stock_bracket, parse_workup_steps, DslStep, DslStepKind, DurationSpec, ParsedDsl,
+    ParsedReagentEntry, PurificationInfo, SetupInfo, StockBracketSpec,
 };
 pub use phrases::{
     apply_subscripts, capitalize, format_minutes, format_solvent_name, format_temperature,
-    format_vessel_size, format_volume_token, is_known_insoluble, is_known_stock_reagent,
-    lookup_atmosphere, lookup_drying_agent, lookup_product_form, lookup_quench_reagent,
-    lookup_vessel_phrase, normalize_reagent_name, number_to_word, serialize_list,
+    format_vessel_size, format_volume_token, indefinite_article, is_known_insoluble,
+    is_known_stock_reagent, lookup_atmosphere, lookup_drying_agent, lookup_product_form,
+    lookup_quench_reagent, lookup_vessel_phrase, normalize_reagent_name, number_to_word,
+    serialize_list,
 };
 pub use prompts::{build_correction_prompt, CORRECTION_PROMPT, DSL_SYSTEM_PROMPT_V55};
 pub use validator::{
