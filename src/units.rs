@@ -280,3 +280,157 @@ pub fn format_compact_f64(v: f64) -> String {
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     }
 }
+
+/// Supported pressure units across high-pressure reactors and vacuum distillation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PressureUnit {
+    Psi,
+    Bar,
+    Atm,
+    MmHg,
+    Torr,
+    Mbar,
+    Pa,
+}
+
+impl PressureUnit {
+    #[must_use]
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Psi => "psi",
+            Self::Bar => "bar",
+            Self::Atm => "atm",
+            Self::MmHg => "mmHg",
+            Self::Torr => "torr",
+            Self::Mbar => "mbar",
+            Self::Pa => "Pa",
+        }
+    }
+
+    #[must_use]
+    pub fn parse_suffix(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "psi" => Some(Self::Psi),
+            "bar" => Some(Self::Bar),
+            "atm" => Some(Self::Atm),
+            "mmhg" => Some(Self::MmHg),
+            "torr" => Some(Self::Torr),
+            "mbar" => Some(Self::Mbar),
+            "pa" => Some(Self::Pa),
+            _ => None,
+        }
+    }
+}
+
+/// Validated non-negative physical pressure preserving its original unit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Pressure {
+    value: f64,
+    unit: PressureUnit,
+}
+
+#[derive(Deserialize)]
+struct RawPressure {
+    value: f64,
+    unit: PressureUnit,
+}
+
+impl<'de> Deserialize<'de> for Pressure {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawPressure::deserialize(deserializer)?;
+        Self::new(raw.value, raw.unit).map_err(serde::de::Error::custom)
+    }
+}
+
+impl Pressure {
+    pub fn new(value: f64, unit: PressureUnit) -> Result<Self, ConversionError> {
+        if !value.is_finite() {
+            return Err(ConversionError::NonFinite {
+                unit: "pressure",
+                value,
+            });
+        }
+        if value < 0.0 {
+            return Err(ConversionError::Negative {
+                unit: "pressure",
+                value,
+            });
+        }
+        Ok(Self { value, unit })
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn value(self) -> f64 {
+        self.value
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn unit(self) -> PressureUnit {
+        self.unit
+    }
+
+    #[must_use]
+    pub fn to_bar(self) -> f64 {
+        match self.unit {
+            PressureUnit::Bar => self.value,
+            PressureUnit::Psi => self.value * 0.068_947_572_9,
+            PressureUnit::Atm => self.value * 1.013_25,
+            PressureUnit::MmHg | PressureUnit::Torr => self.value * (1.013_25 / 760.0),
+            PressureUnit::Mbar => self.value * 0.001,
+            PressureUnit::Pa => self.value * 1e-5,
+        }
+    }
+
+    #[must_use]
+    pub fn to_atm(self) -> f64 {
+        self.to_bar() / 1.013_25
+    }
+
+    #[must_use]
+    pub fn to_psi(self) -> f64 {
+        self.to_bar() / 0.068_947_572_9
+    }
+
+    #[must_use]
+    pub fn to_mmhg(self) -> f64 {
+        self.to_atm() * 760.0
+    }
+
+    /// Parse a compact pressure token such as `"50psi"`, `"3 bar"`, or `"10mmHg"`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let bytes = trimmed.as_bytes();
+        let mut idx = 0;
+        let mut seen_digit = false;
+        if idx < bytes.len() && (bytes[idx] == b'-' || bytes[idx] == b'+') {
+            idx += 1;
+        }
+        while idx < bytes.len() && (bytes[idx].is_ascii_digit() || bytes[idx] == b'.') {
+            if bytes[idx].is_ascii_digit() {
+                seen_digit = true;
+            }
+            idx += 1;
+        }
+        if !seen_digit {
+            return None;
+        }
+        let num = trimmed[..idx].parse::<f64>().ok()?;
+        let unit = PressureUnit::parse_suffix(&trimmed[idx..])?;
+        Self::new(num, unit).ok()
+    }
+}
+
+impl fmt::Display for Pressure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {}",
+            format_compact_f64(self.value),
+            self.unit.suffix()
+        )
+    }
+}

@@ -34,15 +34,21 @@ pub use protocol_dsl::{
     compact_dsl_to_protocol_ir, decode_dsl, decode_dsl_with_table, encode_protocol,
     extract_reagents, format_issues, is_compact_dsl, parse_dsl as parse_compact_dsl,
     quick_validate, rehydrate_prose, validate_dsl as validate_compact_dsl,
-    validate_dsl_with_chemistry, validate_partial_dsl, AutoFormatResult, DecoderOptions,
-    DslIssueSeverity, DslValidationIssue, DslValidationResult, EncoderOptions, EncoderResult,
-    LlmRequest, ParsedDsl, ReagentTableEntry, ValidatorOptions, CORRECTION_PROMPT, DEFAULT_MODEL,
-    DSL_SYSTEM_PROMPT_V55, MAX_CORRECTION_ATTEMPTS, MIN_PROTOCOL_CHARS,
+    validate_dsl_with_chemistry, validate_partial_dsl, AutoFormatResult, AzeotropeSpec,
+    ConcentrateSpec, CondenserKind, DecoderOptions, DistillSpec, DslIssueCode, DslIssueSection,
+    DslIssueSeverity, DslStep, DslStepKind, DslStepTokens, DslValidationIssue, DslValidationResult,
+    DurationSpec, EncoderOptions, EncoderResult, LightSpec, LlmRequest, MonitorMethod, ParsedDsl,
+    ParsedReagentEntry, ParsedValue, PurificationInfo, PurificationLoading, PurificationMethod,
+    PurificationToken, ReactionDelivery, ReactionModifier, ReactionPhase, ReactionTemp,
+    ReactionToken, ReagentTableEntry, SetupAtmosphere, SetupEquipment, SetupInfo, SetupPressure,
+    SetupToken, SonicateSpec, ValidatorOptions, VesselSize, VesselSpec, WorkupOp, WorkupToken,
+    CORRECTION_PROMPT, DEFAULT_MODEL, DSL_SYSTEM_PROMPT_V55, MAX_CORRECTION_ATTEMPTS,
+    MIN_PROTOCOL_CHARS,
 };
 pub use si::render_si_prose;
 pub use units::{
     ConversionError, DensityGPerMl, Equivalence, MassMg, MolarMassGPerMol, MolarityM, MolesMmol,
-    Percent, Quantity, TemperatureC, VolumeMl,
+    Percent, Pressure, PressureUnit, Quantity, TemperatureC, VolumeMl,
 };
 pub use validator::{
     format_llm_feedback, validate_protocol, ValidationCode, ValidationIssue, ValidationReport,

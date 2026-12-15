@@ -2,8 +2,8 @@ use chem_protocol_dsl::{
     decode_freeform, encode_dsl, evaluate_offline_corpus, format_llm_feedback, lookup_solvent_bp_c,
     parse_dsl, parse_formula_mw, protocol_ir_json_schema, render_markdown, render_si_prose,
     validate_canonical_roundtrip, validate_cas_checksum, validate_protocol, ConversionError,
-    DensityGPerMl, Equivalence, MassMg, MolarMassGPerMol, MolarityM, MolesMmol, Percent, Quantity,
-    TemperatureC, ValidationCode, VolumeMl,
+    DensityGPerMl, Equivalence, MassMg, MolarMassGPerMol, MolarityM, MolesMmol, Percent, Pressure,
+    PressureUnit, Quantity, TemperatureC, ValidationCode, VolumeMl,
 };
 
 #[test]
@@ -41,6 +41,51 @@ fn typed_physical_units_enforce_invariants() {
     assert_eq!(Quantity::G(1.5).to_mg(), Some(1500.0));
     assert_eq!(Quantity::Ul(250.0).to_ml(), Some(0.25));
     assert_eq!(Quantity::Mol(0.02).to_mmol(), Some(20.0));
+
+    let p_psi = Pressure::parse("50psi").expect("parse 50psi");
+    assert_eq!(p_psi.value(), 50.0);
+    assert_eq!(p_psi.unit(), PressureUnit::Psi);
+    assert_eq!(p_psi.to_string(), "50 psi");
+    assert!((p_psi.to_bar() - 3.4473786).abs() < 1e-4);
+    assert!((p_psi.to_psi() - 50.0).abs() < 1e-6);
+
+    let p_mmhg = Pressure::parse("760mmHg").expect("parse 760mmHg");
+    assert_eq!(p_mmhg.to_string(), "760 mmHg");
+    assert!((p_mmhg.to_atm() - 1.0).abs() < 1e-6);
+    assert!((p_mmhg.to_mmhg() - 760.0).abs() < 1e-6);
+
+    let p_zero = Pressure::parse("0bar").expect("0bar allowed");
+    assert_eq!(p_zero.value(), 0.0);
+    assert_eq!(p_zero.unit(), PressureUnit::Bar);
+    assert!(Pressure::parse("-0.001bar").is_none());
+    assert!(matches!(
+        Pressure::new(-0.001, PressureUnit::Bar),
+        Err(ConversionError::Negative { .. })
+    ));
+
+    let p_mbar = Pressure::new(1000.0, PressureUnit::Mbar).unwrap();
+    assert!((p_mbar.to_bar() - 1.0).abs() < 1e-9);
+    let p_pa = Pressure::new(101_325.0, PressureUnit::Pa).unwrap();
+    assert!((p_pa.to_atm() - 1.0).abs() < 1e-9);
+    let p_torr = Pressure::new(760.0, PressureUnit::Torr).unwrap();
+    assert!((p_torr.to_atm() - 1.0).abs() < 1e-9);
+    let p_atm = Pressure::new(2.0, PressureUnit::Atm).unwrap();
+    assert!((p_atm.to_bar() - 2.0265).abs() < 1e-9);
+
+    assert!(matches!(
+        Pressure::new(-1.0, PressureUnit::Bar),
+        Err(ConversionError::Negative { .. })
+    ));
+    assert!(matches!(
+        Pressure::new(f64::NAN, PressureUnit::Atm),
+        Err(ConversionError::NonFinite { .. })
+    ));
+    assert!(Pressure::parse("-5psi").is_none());
+    let bad_json = r#"{"value":-2.0,"unit":"bar"}"#;
+    assert!(serde_json::from_str::<Pressure>(bad_json).is_err());
+    let roundtrip: Pressure =
+        serde_json::from_str(&serde_json::to_string(&p_mmhg).unwrap()).unwrap();
+    assert_eq!(roundtrip, p_mmhg);
 }
 
 #[test]
