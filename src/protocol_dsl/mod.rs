@@ -24,8 +24,13 @@ pub use encoder::{
 pub use parser::{
     clean_dsl_response, compact_dsl_to_protocol_ir, is_compact_dsl, parse_amounts_from_header,
     parse_dsl, parse_duration_spec, parse_purification, parse_reaction_steps, parse_setup,
-    parse_stock_bracket, parse_workup_steps, DslStep, DslStepKind, DurationSpec, ParsedDsl,
-    ParsedReagentEntry, PurificationInfo, SetupInfo, StockBracketSpec,
+    parse_stock_bracket, parse_workup_steps, AzeotropeSpec, ConcentrateSpec, CondenserKind,
+    DistillSpec, DslStep, DslStepKind, DslStepTokens, DurationSpec, LightSpec, MonitorMethod,
+    ParsedDsl, ParsedPurificationStep, ParsedReactionStep, ParsedReagentEntry, ParsedSetupStep,
+    ParsedValue, ParsedWorkupStep, PurificationInfo, PurificationLoading, PurificationMethod,
+    PurificationToken, ReactionDelivery, ReactionModifier, ReactionPhase, ReactionTemp,
+    ReactionToken, SetupAtmosphere, SetupEquipment, SetupInfo, SetupPressure, SetupToken,
+    SonicateSpec, StockBracketSpec, VesselSize, VesselSpec, WorkupOp, WorkupToken,
 };
 pub use phrases::{
     apply_subscripts, capitalize, format_minutes, format_solvent_name, format_temperature,
@@ -36,6 +41,6 @@ pub use phrases::{
 };
 pub use prompts::{build_correction_prompt, CORRECTION_PROMPT, DSL_SYSTEM_PROMPT_V55};
 pub use validator::{
-    format_issues, validate_dsl, validate_dsl_with_chemistry, validate_partial_dsl,
-    DslIssueSeverity, DslValidationIssue, DslValidationResult, ValidatorOptions,
+    format_issues, validate_dsl, validate_dsl_with_chemistry, validate_partial_dsl, DslIssueCode,
+    DslIssueSection, DslIssueSeverity, DslValidationIssue, DslValidationResult, ValidatorOptions,
 };

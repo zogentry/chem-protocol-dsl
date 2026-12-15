@@ -1,21 +1,110 @@
 //! Deterministic Protocol DSL v5.5 structural, token, and chemistry validator.
 
-use super::parser::{clean_dsl_response, compact_dsl_to_protocol_ir, is_pressure_token, parse_dsl};
-use crate::validator::{validate_protocol, ValidationSeverity};
+use super::parser::{
+    clean_dsl_response, compact_dsl_to_protocol_ir, is_allowed_purification_char,
+    is_allowed_workup_char, is_bare_digits, is_r_ref, is_solv_ref, is_workup_token_in_purification,
+    parse_dsl_with_diagnostics, DslStepTokens, ParsedPurificationStep, ParsedReactionStep,
+    ParsedSetupStep, ParsedValue, ParsedWorkupStep, PurificationToken, ReactionModifier,
+    ReactionToken, ReagentHeaderRow, SetupToken, WorkupOp,
+};
+use crate::units::{Equivalence, MassMg, MolarityM, MolesMmol, VolumeMl};
+use crate::validator::{validate_protocol, ValidationCode, ValidationSeverity};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// Severity of a Protocol DSL v5.5 validation finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DslIssueSeverity {
     Error,
     Warning,
 }
 
+/// Protocol DSL v5.5 section associated with a [`DslValidationIssue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DslIssueSection {
+    Reagents,
+    Setup,
+    Reaction,
+    Workup,
+    Purification,
+    Chemistry,
+}
+
+impl DslIssueSection {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reagents => "REAGENTS:",
+            Self::Setup => "SETUP_",
+            Self::Reaction => "REACTION_",
+            Self::Workup => "WORKUP_",
+            Self::Purification => "PURIFICATION_",
+            Self::Chemistry => "CHEMISTRY",
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reagents => "reagents",
+            Self::Setup => "setup",
+            Self::Reaction => "reaction",
+            Self::Workup => "workup",
+            Self::Purification => "purification",
+            Self::Chemistry => "chemistry",
+        }
+    }
+}
+
+impl fmt::Display for DslIssueSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// Programmatic validation code parallel to [`ValidationCode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DslIssueCode {
+    MissingSetup,
+    MissingReaction,
+    MissingWorkup,
+    MissingPurification,
+    MissingProduct,
+    InvalidSectionFormat,
+    EmptyReactionPhases,
+    EmptyWorkup,
+    DuplicateReagentKey,
+    NonPositiveQuantity,
+    UnusualMonitoringMethod,
+    UnknownSetupToken,
+    InvalidTokenCharacters,
+    StrayDecimalNumber,
+    BareNumberInReaction,
+    ConcentrationInReaction,
+    UndeclaredReagentReference,
+    UnknownReactionToken,
+    ReagentReferenceInWorkup,
+    ReagentAdditionInWorkup,
+    InventedWorkupToken,
+    UnknownWorkupToken,
+    WorkupTokenInPurification,
+    UnknownPurificationToken,
+    SolventBoilingPointExceeded,
+    YieldOutOfRange,
+    MassMmolMwMismatch,
+    EquivalenceMismatch,
+    NonFiniteOrNegativeQuantity,
+}
+
 /// One structural, token, or chemical validation finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DslValidationIssue {
-    pub section: String,
+    pub section: DslIssueSection,
+    pub code: DslIssueCode,
     pub severity: DslIssueSeverity,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,6 +118,13 @@ pub struct DslValidationIssue {
 pub struct DslValidationResult {
     pub valid: bool,
     pub issues: Vec<DslValidationIssue>,
+}
+
+impl DslValidationResult {
+    #[must_use]
+    pub fn has_code(&self, code: DslIssueCode) -> bool {
+        self.issues.iter().any(|issue| issue.code == code)
+    }
 }
 
 /// Configuration knobs for [`validate_dsl`].
@@ -51,33 +147,29 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
 
     let mut issues = Vec::new();
     let cleaned = clean_dsl_response(dsl);
+    let parsed_diag = parse_dsl_with_diagnostics(&cleaned);
+    let parsed = &parsed_diag.dsl;
 
-    let mut setup_lines = Vec::new();
-    let mut reaction_lines = Vec::new();
-    let mut workup_lines = Vec::new();
-    let mut purification_lines = Vec::new();
+    let mut setup_steps: Vec<(&str, &ParsedSetupStep)> = Vec::new();
+    let mut reaction_steps: Vec<(&str, &ParsedReactionStep)> = Vec::new();
+    let mut workup_steps: Vec<(&str, &ParsedWorkupStep)> = Vec::new();
+    let mut purification_steps: Vec<(&str, &ParsedPurificationStep)> = Vec::new();
 
-    for raw in cleaned.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with("SETUP_") {
-            setup_lines.push(line);
-        } else if line.starts_with("REACTION_") {
-            reaction_lines.push(line);
-        } else if line.starts_with("WORKUP_") {
-            workup_lines.push(line);
-        } else if line.starts_with("PURIFICATION_") {
-            purification_lines.push(line);
+    for step in &parsed.steps {
+        match &step.tokens {
+            DslStepTokens::Setup(s) => setup_steps.push((&step.content, s)),
+            DslStepTokens::Reaction(r) => reaction_steps.push((&step.content, r)),
+            DslStepTokens::Workup(w) => workup_steps.push((&step.content, w)),
+            DslStepTokens::Purification(p) => purification_steps.push((&step.content, p)),
         }
     }
 
-    if setup_lines.is_empty() {
+    if setup_steps.is_empty() {
         if !options.partial {
             push_issue(
                 &mut issues,
-                "SETUP_",
+                DslIssueSection::Setup,
+                DslIssueCode::MissingSetup,
                 DslIssueSeverity::Error,
                 "Missing SETUP_ section",
                 None,
@@ -85,16 +177,17 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
             );
         }
     } else {
-        for line in &setup_lines {
-            validate_setup(line, &mut issues);
+        for (raw_line, step) in &setup_steps {
+            validate_setup(raw_line, step, &mut issues);
         }
     }
 
-    if reaction_lines.is_empty() {
+    if reaction_steps.is_empty() {
         if !options.partial {
             push_issue(
                 &mut issues,
-                "REACTION_",
+                DslIssueSection::Reaction,
+                DslIssueCode::MissingReaction,
                 DslIssueSeverity::Error,
                 "Missing REACTION_ section",
                 None,
@@ -102,26 +195,28 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
             );
         }
     } else {
-        for line in &reaction_lines {
-            validate_reaction(line, &mut issues, options.partial);
+        for (raw_line, step) in &reaction_steps {
+            validate_reaction(raw_line, step, &mut issues, options.partial);
         }
     }
 
     if !options.partial {
-        if !options.allow_missing_workup && workup_lines.is_empty() {
+        if !options.allow_missing_workup && workup_steps.is_empty() {
             push_issue(
                 &mut issues,
-                "WORKUP_",
+                DslIssueSection::Workup,
+                DslIssueCode::MissingWorkup,
                 DslIssueSeverity::Warning,
                 "Missing WORKUP_ section",
                 None,
                 Some("Use WORKUP_none; if loaded directly onto a column"),
             );
         }
-        if !options.allow_missing_purification && purification_lines.is_empty() {
+        if !options.allow_missing_purification && purification_steps.is_empty() {
             push_issue(
                 &mut issues,
-                "PURIFICATION_",
+                DslIssueSection::Purification,
+                DslIssueCode::MissingPurification,
                 DslIssueSeverity::Warning,
                 "Missing PURIFICATION_ section",
                 None,
@@ -130,59 +225,60 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
         }
     }
 
-    for line in &workup_lines {
-        validate_workup(line, &mut issues, options.partial);
+    for (raw_line, step) in &workup_steps {
+        validate_workup(raw_line, step, &mut issues, options.partial);
     }
-    for line in &purification_lines {
-        validate_purification(line, &mut issues, options.partial);
+    for (_raw_line, step) in &purification_steps {
+        validate_purification(step, &mut issues, options.partial);
     }
 
-    // Verify reagent table sanity and references used in REACTION_ when REAGENTS: header is present
-    let parsed = parse_dsl(&cleaned);
-    if cleaned.contains("REAGENTS:") {
-        validate_reagents_section(&cleaned, &mut issues);
+    if parsed_diag.has_reagents_header {
+        validate_reagents_section(&parsed_diag.reagent_rows, &mut issues);
     }
-    if cleaned.contains("REAGENTS:") && !options.partial {
+    if parsed_diag.has_reagents_header && !options.partial {
         if parsed.product.is_empty() {
             push_issue(
                 &mut issues,
-                "REAGENTS:",
+                DslIssueSection::Reagents,
+                DslIssueCode::MissingProduct,
                 DslIssueSeverity::Warning,
                 "Missing PRODUCT = line in REAGENTS: section",
                 None,
                 Some("List PRODUCT = <target compound> first in REAGENTS:"),
             );
         }
-        for line in &reaction_lines {
-            check_declared_refs(line, &parsed.reagents, &mut issues);
+        for (_raw_line, step) in &reaction_steps {
+            check_declared_refs(step, &parsed.reagents, &mut issues);
         }
     }
 
     if options.check_chemistry && !options.partial {
-        let ir = compact_dsl_to_protocol_ir(&parsed);
+        let ir = compact_dsl_to_protocol_ir(parsed);
         let chem_report = validate_protocol(&ir);
         for ci in chem_report.issues {
-            // Only forward substantive physical/stoichiometric findings (skip generic
-            // IR-level notices when the DSL header omitted optional masses/MWs).
-            if matches!(
-                ci.code,
-                crate::validator::ValidationCode::SolventBoilingPointExceeded
-                    | crate::validator::ValidationCode::YieldOutOfRange
-                    | crate::validator::ValidationCode::MassMmolMwMismatch
-                    | crate::validator::ValidationCode::EquivalenceMismatch
-                    | crate::validator::ValidationCode::NonFiniteOrNegativeQuantity
-            ) {
-                issues.push(DslValidationIssue {
-                    section: "CHEMISTRY".to_owned(),
-                    severity: match ci.severity {
-                        ValidationSeverity::Error => DslIssueSeverity::Error,
-                        ValidationSeverity::Warning => DslIssueSeverity::Warning,
-                    },
-                    message: ci.message,
-                    detail: Some(ci.path),
-                    suggestion: (!ci.suggestion.is_empty()).then_some(ci.suggestion),
-                });
-            }
+            let code = match ci.code {
+                ValidationCode::SolventBoilingPointExceeded => {
+                    DslIssueCode::SolventBoilingPointExceeded
+                }
+                ValidationCode::YieldOutOfRange => DslIssueCode::YieldOutOfRange,
+                ValidationCode::MassMmolMwMismatch => DslIssueCode::MassMmolMwMismatch,
+                ValidationCode::EquivalenceMismatch => DslIssueCode::EquivalenceMismatch,
+                ValidationCode::NonFiniteOrNegativeQuantity => {
+                    DslIssueCode::NonFiniteOrNegativeQuantity
+                }
+                _ => continue,
+            };
+            issues.push(DslValidationIssue {
+                section: DslIssueSection::Chemistry,
+                code,
+                severity: match ci.severity {
+                    ValidationSeverity::Error => DslIssueSeverity::Error,
+                    ValidationSeverity::Warning => DslIssueSeverity::Warning,
+                },
+                message: ci.message,
+                detail: Some(ci.path),
+                suggestion: (!ci.suggestion.is_empty()).then_some(ci.suggestion),
+            });
         }
     }
 
@@ -236,14 +332,16 @@ pub fn format_issues(issues: &[DslValidationIssue]) -> String {
 
 fn push_issue(
     issues: &mut Vec<DslValidationIssue>,
-    section: &str,
+    section: DslIssueSection,
+    code: DslIssueCode,
     severity: DslIssueSeverity,
     message: impl Into<String>,
     detail: Option<&str>,
     suggestion: Option<&str>,
 ) {
     issues.push(DslValidationIssue {
-        section: section.to_owned(),
+        section,
+        code,
         severity,
         message: message.into(),
         detail: detail.map(str::to_owned),
@@ -251,88 +349,78 @@ fn push_issue(
     });
 }
 
-fn validate_setup(line: &str, issues: &mut Vec<DslValidationIssue>) {
-    let Some(rest) = line
-        .strip_prefix("SETUP_")
-        .and_then(|s| s.strip_suffix(';'))
-    else {
+fn validate_setup(raw_line: &str, step: &ParsedSetupStep, issues: &mut Vec<DslValidationIssue>) {
+    if !step.has_semicolon {
         push_issue(
             issues,
-            "SETUP_",
+            DslIssueSection::Setup,
+            DslIssueCode::InvalidSectionFormat,
             DslIssueSeverity::Error,
             "Invalid SETUP_ format (must end with ';')",
-            Some(line),
+            Some(raw_line),
             None,
         );
         return;
-    };
+    }
 
-    let (body, monitor) = match rest.rsplit_once("|=") {
-        Some((b, m)) => (b, Some(m.trim())),
-        None => (rest, None),
-    };
-
-    if let Some(mon) = monitor {
-        if !matches!(
-            mon.to_ascii_uppercase().as_str(),
-            "TLC" | "LCMS" | "HPLC" | "GC" | "NMR" | "IR" | "MS"
-        ) {
-            push_issue(
-                issues,
-                "SETUP_",
-                DslIssueSeverity::Warning,
-                format!("Monitoring method \"{mon}\" is unusual. Common: TLC, LCMS, HPLC, GC."),
-                Some(mon),
-                None,
-            );
+    if step.monitor_present {
+        if let Some(mon) = &step.monitor {
+            if !mon.is_standard() {
+                let raw_mon = mon.as_str();
+                push_issue(
+                    issues,
+                    DslIssueSection::Setup,
+                    DslIssueCode::UnusualMonitoringMethod,
+                    DslIssueSeverity::Warning,
+                    format!(
+                        "Monitoring method \"{raw_mon}\" is unusual. Common: TLC, LCMS, HPLC, GC."
+                    ),
+                    Some(raw_mon),
+                    None,
+                );
+            }
         }
     }
 
-    if body.trim().is_empty() {
-        return;
-    }
-
-    for tok in body.split('|').map(str::trim).filter(|t| !t.is_empty()) {
-        if !is_valid_setup_token(tok) {
+    for tok in &step.tokens {
+        if let SetupToken::Raw(raw_tok) = tok {
             push_issue(
                 issues,
-                "SETUP_",
+                DslIssueSection::Setup,
+                DslIssueCode::UnknownSetupToken,
                 DslIssueSeverity::Warning,
-                format!("Setup token \"{tok}\" doesn't match known patterns."),
-                Some(tok),
+                format!("Setup token \"{raw_tok}\" doesn't match known patterns."),
+                Some(raw_tok),
                 None,
             );
         }
     }
 }
 
-fn validate_reaction(line: &str, issues: &mut Vec<DslValidationIssue>, partial: bool) {
-    let Some(raw_body) = line
-        .strip_prefix("REACTION_")
-        .and_then(|s| s.strip_suffix(';'))
-    else {
+fn validate_reaction(
+    raw_line: &str,
+    step: &ParsedReactionStep,
+    issues: &mut Vec<DslValidationIssue>,
+    partial: bool,
+) {
+    if !step.has_semicolon {
         push_issue(
             issues,
-            "REACTION_",
+            DslIssueSection::Reaction,
+            DslIssueCode::InvalidSectionFormat,
             DslIssueSeverity::Error,
             "Invalid REACTION_ format (must end with ';')",
-            Some(line),
+            Some(raw_line),
             None,
         );
         return;
-    };
+    }
 
-    let body = strip_inline_monitoring(raw_body);
-    let phases: Vec<&str> = body
-        .split('|')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
-
-    if !partial && phases.is_empty() {
+    if !partial && step.has_empty_phases {
         push_issue(
             issues,
-            "REACTION_",
+            DslIssueSection::Reaction,
+            DslIssueCode::EmptyReactionPhases,
             DslIssueSeverity::Error,
             "REACTION_ section has no phases",
             None,
@@ -341,127 +429,157 @@ fn validate_reaction(line: &str, issues: &mut Vec<DslValidationIssue>, partial: 
         return;
     }
 
-    for phase in phases {
-        validate_phase_tokens(phase, issues);
+    for phase in &step.phases {
+        for tok in &phase.tokens {
+            validate_reaction_token(tok, issues);
+        }
     }
 }
 
-fn validate_phase_tokens(phase: &str, issues: &mut Vec<DslValidationIssue>) {
-    for raw_tok in phase.split('+').map(str::trim).filter(|t| !t.is_empty()) {
-        let tok: String = if raw_tok.contains('"') {
-            raw_tok.to_owned()
-        } else {
-            raw_tok.chars().filter(|c| !c.is_whitespace()).collect()
-        };
-
-        if !tok.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || matches!(
-                    c,
-                    '~' | '_'
-                        | '*'
-                        | '.'
-                        | '-'
-                        | '/'
-                        | '['
-                        | ']'
-                        | ':'
-                        | '('
-                        | ')'
-                        | ','
-                        | '='
-                        | '"'
-                        | '\''
-                        | ' '
-                )
-        }) {
+fn validate_reaction_token(tok: &ReactionToken, issues: &mut Vec<DslValidationIssue>) {
+    match tok {
+        ReactionToken::InvalidChars(raw) => {
             push_issue(
                 issues,
-                "REACTION_",
+                DslIssueSection::Reaction,
+                DslIssueCode::InvalidTokenCharacters,
                 DslIssueSeverity::Error,
                 "Invalid characters in reaction token",
-                Some(&tok),
+                Some(raw),
                 None,
             );
-            continue;
         }
-
-        let base = tok.split('_').next().unwrap_or("");
-        if is_decimal_number(base) {
+        ReactionToken::StrayNumber {
+            raw,
+            base,
+            is_decimal: true,
+        } => {
             push_issue(
                 issues,
-                "REACTION_",
+                DslIssueSection::Reaction,
+                DslIssueCode::StrayDecimalNumber,
                 DslIssueSeverity::Error,
                 format!(
                     "Stray decimal number \"{base}\" found. Use reagent references (R1, R2, R3, ...) instead."
                 ),
-                Some(&tok),
+                Some(raw),
                 None,
             );
-            continue;
         }
-        if !base.is_empty() && base.chars().all(|c| c.is_ascii_digit()) {
+        ReactionToken::StrayNumber {
+            raw,
+            base,
+            is_decimal: false,
+        } => {
             push_issue(
                 issues,
-                "REACTION_",
+                DslIssueSection::Reaction,
+                DslIssueCode::BareNumberInReaction,
                 DslIssueSeverity::Error,
                 format!("Bare number \"{base}\" found. Reagents must use R# format."),
-                Some(&tok),
+                Some(raw),
                 None,
             );
-            continue;
         }
-        if tok == "conc" || tok.starts_with("conc-") {
+        ReactionToken::Concentration { raw, .. } => {
             push_issue(
                 issues,
-                "REACTION_",
+                DslIssueSection::Reaction,
+                DslIssueCode::ConcentrationInReaction,
                 DslIssueSeverity::Error,
-                format!("Concentration token \"{tok}\" belongs in WORKUP_, not REACTION_."),
-                Some(&tok),
+                format!("Concentration token \"{raw}\" belongs in WORKUP_, not REACTION_."),
+                Some(raw),
                 Some("Close REACTION_; and start a WORKUP_conc; line instead"),
             );
-            continue;
         }
-
-        if !is_valid_reaction_token(&tok) {
-            push_issue(
-                issues,
-                "REACTION_",
-                DslIssueSeverity::Warning,
-                format!("Reaction token \"{tok}\" doesn't match known patterns."),
-                Some(&tok),
-                None,
-            );
+        ReactionToken::PurgeGas { .. }
+        | ReactionToken::Dilute { .. }
+        | ReactionToken::Treat { .. }
+        | ReactionToken::Quench { .. } => {}
+        ReactionToken::Monitor { raw, method } => {
+            if !method.is_standard() {
+                warn_unknown_reaction_token(raw, issues);
+            }
+        }
+        ReactionToken::Photochem { raw, valid, .. }
+        | ReactionToken::Sparge { raw, valid, .. }
+        | ReactionToken::TempChange { raw, valid, .. }
+        | ReactionToken::ModifiersOnly { raw, valid, .. }
+        | ReactionToken::Stock { raw, valid, .. } => {
+            if !valid {
+                warn_unknown_reaction_token(raw, issues);
+            }
+        }
+        ReactionToken::Reflux { raw, modifiers } => {
+            if !modifiers
+                .iter()
+                .all(ReactionModifier::is_valid_temp_or_duration)
+            {
+                warn_unknown_reaction_token(raw, issues);
+            }
+        }
+        ReactionToken::ReagentRef { raw, modifiers, .. }
+        | ReactionToken::Crude { raw, modifiers, .. } => {
+            if !modifiers.iter().all(ReactionModifier::is_valid_inline) {
+                warn_unknown_reaction_token(raw, issues);
+            }
+        }
+        ReactionToken::SolventRef {
+            raw,
+            modifiers,
+            valid,
+            ..
+        } => {
+            if !valid || !modifiers.iter().all(ReactionModifier::is_valid_inline) {
+                warn_unknown_reaction_token(raw, issues);
+            }
+        }
+        ReactionToken::Filter { raw, .. }
+        | ReactionToken::Load { raw, .. }
+        | ReactionToken::Store { raw, .. }
+        | ReactionToken::NamedReagent { raw, .. }
+        | ReactionToken::Raw(raw) => {
+            warn_unknown_reaction_token(raw, issues);
         }
     }
 }
 
-fn validate_workup(line: &str, issues: &mut Vec<DslValidationIssue>, partial: bool) {
-    let Some(body) = line
-        .strip_prefix("WORKUP_")
-        .and_then(|s| s.strip_suffix(';'))
-    else {
+fn warn_unknown_reaction_token(raw: &str, issues: &mut Vec<DslValidationIssue>) {
+    push_issue(
+        issues,
+        DslIssueSection::Reaction,
+        DslIssueCode::UnknownReactionToken,
+        DslIssueSeverity::Warning,
+        format!("Reaction token \"{raw}\" doesn't match known patterns."),
+        Some(raw),
+        None,
+    );
+}
+
+fn validate_workup(
+    raw_line: &str,
+    step: &ParsedWorkupStep,
+    issues: &mut Vec<DslValidationIssue>,
+    partial: bool,
+) {
+    if !step.has_semicolon {
         push_issue(
             issues,
-            "WORKUP_",
+            DslIssueSection::Workup,
+            DslIssueCode::InvalidSectionFormat,
             DslIssueSeverity::Error,
             "Invalid WORKUP_ format (must end with ';')",
-            Some(line),
+            Some(raw_line),
             None,
         );
         return;
-    };
+    }
 
-    let tokens: Vec<&str> = body
-        .split('|')
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .collect();
-
-    if !partial && tokens.is_empty() {
+    if !partial && step.tokens.is_empty() {
         push_issue(
             issues,
-            "WORKUP_",
+            DslIssueSection::Workup,
+            DslIssueCode::EmptyWorkup,
             DslIssueSeverity::Warning,
             "WORKUP_ section is empty",
             None,
@@ -470,726 +588,246 @@ fn validate_workup(line: &str, issues: &mut Vec<DslValidationIssue>, partial: bo
         return;
     }
 
-    for tok in tokens {
-        if !tok.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || matches!(
-                    c,
-                    '~' | '_'
-                        | '.'
-                        | '-'
-                        | '/'
-                        | '['
-                        | ']'
-                        | '%'
-                        | ','
-                        | '+'
-                        | '"'
-                        | '\''
-                        | ':'
-                        | ' '
-                )
-        }) {
-            push_issue(
-                issues,
-                "WORKUP_",
-                DslIssueSeverity::Error,
-                "Invalid characters in workup token",
-                Some(tok),
-                None,
-            );
-            continue;
-        }
-
-        if is_bare_digits(tok) || is_r_ref(tok) {
-            push_issue(
-                issues,
-                "WORKUP_",
-                DslIssueSeverity::Error,
-                format!(
-                    "Reagent reference \"{tok}\" found in workup section. Use workup tokens only."
-                ),
-                Some(tok),
-                None,
-            );
-            continue;
-        }
-
-        let trimmed_dry = tok.strip_prefix('~').unwrap_or(tok);
-        if let Some((prefix, _)) = trimmed_dry.split_once('_') {
-            if is_r_ref(prefix) || is_solv_ref(prefix) {
+    for tok in &step.tokens {
+        if let WorkupOp::Raw(raw_tok) = &tok.op {
+            if !raw_tok.chars().all(is_allowed_workup_char) {
                 push_issue(
                     issues,
-                    "WORKUP_",
+                    DslIssueSection::Workup,
+                    DslIssueCode::InvalidTokenCharacters,
                     DslIssueSeverity::Error,
-                    format!(
-                        "Reagent addition \"{tok}\" found in workup section. Move to REACTION_."
-                    ),
-                    Some(tok),
+                    "Invalid characters in workup token",
+                    Some(raw_tok),
                     None,
                 );
                 continue;
             }
-        }
 
-        if ["dil-", "add-", "heat-", "stir-", "mix-", "pour-"]
-            .iter()
-            .any(|bad| tok.starts_with(bad))
-        {
-            push_issue(
-                issues,
-                "WORKUP_",
-                DslIssueSeverity::Error,
-                format!("Invented workup token \"{tok}\". Use valid tokens."),
-                Some(tok),
-                Some("Use dilute-X, quench-X, extract-X, wash-X, dry-X, filter, or conc"),
-            );
-            continue;
-        }
+            if is_bare_digits(raw_tok) || is_r_ref(raw_tok) {
+                push_issue(
+                    issues,
+                    DslIssueSection::Workup,
+                    DslIssueCode::ReagentReferenceInWorkup,
+                    DslIssueSeverity::Error,
+                    format!(
+                        "Reagent reference \"{raw_tok}\" found in workup section. Use workup tokens only."
+                    ),
+                    Some(raw_tok),
+                    None,
+                );
+                continue;
+            }
 
-        if !is_valid_workup_token(tok) && !partial {
-            push_issue(
-                issues,
-                "WORKUP_",
-                DslIssueSeverity::Warning,
-                format!("Workup token \"{tok}\" doesn't match known patterns."),
-                Some(tok),
-                None,
-            );
+            let trimmed_dry = raw_tok.strip_prefix('~').unwrap_or(raw_tok);
+            if let Some((prefix, _)) = trimmed_dry.split_once('_') {
+                if is_r_ref(prefix) || is_solv_ref(prefix) {
+                    push_issue(
+                        issues,
+                        DslIssueSection::Workup,
+                        DslIssueCode::ReagentAdditionInWorkup,
+                        DslIssueSeverity::Error,
+                        format!(
+                            "Reagent addition \"{raw_tok}\" found in workup section. Move to REACTION_."
+                        ),
+                        Some(raw_tok),
+                        None,
+                    );
+                    continue;
+                }
+            }
+
+            if ["dil-", "add-", "heat-", "stir-", "mix-", "pour-"]
+                .iter()
+                .any(|bad| raw_tok.starts_with(bad))
+            {
+                push_issue(
+                    issues,
+                    DslIssueSection::Workup,
+                    DslIssueCode::InventedWorkupToken,
+                    DslIssueSeverity::Error,
+                    format!("Invented workup token \"{raw_tok}\". Use valid tokens."),
+                    Some(raw_tok),
+                    Some("Use dilute-X, quench-X, extract-X, wash-X, dry-X, filter, or conc"),
+                );
+                continue;
+            }
+
+            if !partial {
+                push_issue(
+                    issues,
+                    DslIssueSection::Workup,
+                    DslIssueCode::UnknownWorkupToken,
+                    DslIssueSeverity::Warning,
+                    format!("Workup token \"{raw_tok}\" doesn't match known patterns."),
+                    Some(raw_tok),
+                    None,
+                );
+            }
         }
     }
 }
 
-fn validate_purification(line: &str, issues: &mut Vec<DslValidationIssue>, partial: bool) {
-    let Some(rest) = line.strip_prefix("PURIFICATION_") else {
-        push_issue(
-            issues,
-            "PURIFICATION_",
-            DslIssueSeverity::Error,
-            "Invalid PURIFICATION_ format",
-            Some(line),
-            None,
-        );
-        return;
-    };
-    let body = rest.split(';').next().unwrap_or(rest);
-    let tokens: Vec<&str> = body
-        .split('|')
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .collect();
+fn validate_purification(
+    step: &ParsedPurificationStep,
+    issues: &mut Vec<DslValidationIssue>,
+    partial: bool,
+) {
+    for tok in &step.tokens {
+        if let PurificationToken::Raw(raw_tok) = tok {
+            if !raw_tok.chars().all(is_allowed_purification_char) {
+                push_issue(
+                    issues,
+                    DslIssueSection::Purification,
+                    DslIssueCode::InvalidTokenCharacters,
+                    DslIssueSeverity::Error,
+                    "Invalid characters in purification token",
+                    Some(raw_tok),
+                    None,
+                );
+                continue;
+            }
 
-    for tok in tokens {
-        if !tok.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || matches!(
-                    c,
-                    '~' | '_' | '.' | '-' | '/' | '[' | ']' | '%' | ':' | ',' | '"' | ' ' | '+'
-                )
-        }) {
-            push_issue(
-                issues,
-                "PURIFICATION_",
-                DslIssueSeverity::Error,
-                "Invalid characters in purification token",
-                Some(tok),
-                None,
-            );
-            continue;
-        }
+            if is_workup_token_in_purification(raw_tok) {
+                push_issue(
+                    issues,
+                    DslIssueSection::Purification,
+                    DslIssueCode::WorkupTokenInPurification,
+                    DslIssueSeverity::Error,
+                    format!("Workup token \"{raw_tok}\" found in purification. Move to WORKUP_."),
+                    Some(raw_tok),
+                    None,
+                );
+                continue;
+            }
 
-        if !tok.starts_with("product-")
-            && [
-                "concentrate",
-                "quench-",
-                "extract-",
-                "wash-",
-                "dry-",
-                "filter",
-                "partition-",
-            ]
-            .iter()
-            .any(|bad| tok.starts_with(bad))
-        {
-            push_issue(
-                issues,
-                "PURIFICATION_",
-                DslIssueSeverity::Error,
-                format!("Workup token \"{tok}\" found in purification. Move to WORKUP_."),
-                Some(tok),
-                None,
-            );
-            continue;
-        }
-
-        if !is_valid_purification_token(tok) && !partial {
-            push_issue(
-                issues,
-                "PURIFICATION_",
-                DslIssueSeverity::Warning,
-                format!("Purification token \"{tok}\" doesn't match known patterns."),
-                Some(tok),
-                None,
-            );
+            if !partial {
+                push_issue(
+                    issues,
+                    DslIssueSection::Purification,
+                    DslIssueCode::UnknownPurificationToken,
+                    DslIssueSeverity::Warning,
+                    format!("Purification token \"{raw_tok}\" doesn't match known patterns."),
+                    Some(raw_tok),
+                    None,
+                );
+            }
         }
     }
 }
 
 fn check_declared_refs(
-    reaction_line: &str,
-    declared: &std::collections::BTreeMap<String, super::parser::ParsedReagentEntry>,
+    step: &ParsedReactionStep,
+    declared: &BTreeMap<String, super::parser::ParsedReagentEntry>,
     issues: &mut Vec<DslValidationIssue>,
 ) {
-    let body = reaction_line
-        .strip_prefix("REACTION_")
-        .unwrap_or(reaction_line)
-        .trim_end_matches(';');
-    for phase in body.split('|') {
-        for part in phase.split('+') {
-            let trimmed = part.trim().trim_start_matches('~');
-            let candidate = if let Some(inner) = trimmed.strip_prefix('[') {
-                inner.split('-').next().unwrap_or("")
-            } else {
-                trimmed.split('_').next().unwrap_or("")
+    for phase in &step.phases {
+        for tok in &phase.tokens {
+            let candidate = match tok {
+                ReactionToken::ReagentRef { reagent_ref, .. } => Some(reagent_ref.as_str()),
+                ReactionToken::Stock { reagent_ref, .. } => reagent_ref.as_deref(),
+                _ => None,
             };
-            if is_r_ref(candidate) && !declared.contains_key(candidate) {
-                push_issue(
-                    issues,
-                    "REACTION_",
-                    DslIssueSeverity::Error,
-                    format!("Undeclared reagent reference \"{candidate}\" used in REACTION_."),
-                    Some(candidate),
-                    Some("Declare every R# used in REACTION_ inside REAGENTS:"),
-                );
+            if let Some(cand) = candidate {
+                if !declared.contains_key(cand) {
+                    push_issue(
+                        issues,
+                        DslIssueSection::Reaction,
+                        DslIssueCode::UndeclaredReagentReference,
+                        DslIssueSeverity::Error,
+                        format!("Undeclared reagent reference \"{cand}\" used in REACTION_."),
+                        Some(cand),
+                        Some("Declare every R# used in REACTION_ inside REAGENTS:"),
+                    );
+                }
             }
         }
     }
 }
 
-// ============================================================================
-// TOKEN MATCHERS (zero-dependency, deterministic Rust equivalents of v5.5 regexes)
-// ============================================================================
+fn validate_reagents_section(rows: &[ReagentHeaderRow], issues: &mut Vec<DslValidationIssue>) {
+    let mut seen_keys = BTreeSet::new();
 
-fn is_valid_setup_token(tok: &str) -> bool {
-    if tok.is_empty()
-        || matches!(
-            tok,
-            "FPT"
-                | "condenser"
-                | "photoreactor"
-                | "sonicate"
-                | "stirbar"
-                | "magnetic-stir"
-                | "mechanical-stir"
-                | "overhead-stir"
-                | "septum"
-                | "rubber-septum"
-                | "teflon-septum"
-                | "teflon-cap"
-                | "screw-cap"
-                | "stopper"
-                | "glass-stopper"
-        )
-    {
-        return true;
-    }
-    if is_pressure_token(tok) {
-        return true;
-    }
-    if let Some(gas) = tok.strip_suffix("-balloon") {
-        if matches!(
-            gas.to_ascii_lowercase().as_str(),
-            "o2" | "h2" | "n2" | "ar" | "co"
-        ) {
-            return true;
-        }
-    }
-    if let Some(gas) = tok.strip_prefix("sparge-") {
-        if matches!(
-            gas.to_ascii_lowercase().as_str(),
-            "ar" | "n2" | "o2" | "o3" | "co" | "h2"
-        ) {
-            return true;
-        }
-    }
-    if let Some(gas) = tok.strip_prefix("degas-") {
-        if matches!(gas.to_ascii_lowercase().as_str(), "ar" | "n2" | "o2") {
-            return true;
-        }
-    }
-    if let Some(n) = tok.strip_prefix("fpt-") {
-        if is_bare_digits(n) {
-            return true;
-        }
-    }
-    if let Some(rest) = tok.strip_prefix("vac-fill-") {
-        if let Some((gas, times)) = rest.split_once("-x") {
-            if matches!(gas.to_ascii_lowercase().as_str(), "ar" | "n2" | "o2")
-                && is_bare_digits(times)
-            {
-                return true;
-            }
-        }
-    }
-    if let Some(solv) = tok.strip_prefix("azeotrope-") {
-        if !solv.is_empty() && solv.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return true;
-        }
-    }
-    is_valid_vessel_token(tok)
-}
-
-fn is_valid_vessel_token(raw: &str) -> bool {
-    let mut s = raw.strip_prefix('~').unwrap_or(raw).to_owned();
-    // Strip optional trailing atmosphere `_(ar|n2|o2)`
-    if let Some(idx) = s.find("_(") {
-        if let Some(end_rel) = s[idx + 2..].find(')') {
-            let gas = s[idx + 2..idx + 2 + end_rel].to_ascii_lowercase();
-            if !matches!(gas.as_str(), "ar" | "n2" | "o2") {
-                return false;
-            }
-            s.replace_range(idx..idx + 2 + end_rel + 1, "");
-        }
-    }
-    // Strip optional outer parens `(v-20ml)` and allow `~` inside parens e.g. `(~v-20ml)`
-    if s.starts_with('(') && s.ends_with(')') && s.len() >= 2 {
-        s = s[1..s.len() - 1].to_owned();
-        if let Some(stripped) = s.strip_prefix('~') {
-            s = stripped.to_owned();
-        }
-    }
-    // Strip descriptor prefixes
-    const PREFIXES: &[&str] = &[
-        "rubber-septum-",
-        "teflon-cap-",
-        "screw-cap-",
-        "sealed-",
-        "septum-",
-        "quartz-",
-        "teflon-",
-        "plastic-",
-        "glass-",
-        "narrow-",
-        "thick-",
-        "wide-",
-        "thin-",
-        "long-",
-    ];
-    loop {
-        let mut hit = false;
-        for p in PREFIXES {
-            if let Some(rest) = s.strip_prefix(p) {
-                s = rest.to_owned();
-                hit = true;
-                break;
-            }
-        }
-        if !hit {
-            break;
-        }
-    }
-    // Strip optional condenser `-/water/`, `-/air/`, `-/dry-ice/`, `-/liq-n2/`
-    for cond in ["-/water/", "-/air/", "-/dry-ice/", "-/liq-n2/"] {
-        if let Some(stripped) = s.strip_suffix(cond) {
-            s = stripped.to_owned();
-            break;
-        }
-    }
-    if let Some(stripped) = s.strip_suffix("-@") {
-        s = stripped.to_owned();
-    }
-    // Strip optional size suffix `-250ml`, `-1L`, `-8dram`
-    if let Some(pos) = s.rfind('-') {
-        let tail = &s[pos + 1..];
-        let tail_lower = tail.to_ascii_lowercase();
-        let is_size = ["ml", "dram", "l"]
-            .iter()
-            .any(|u| tail_lower.strip_suffix(u).is_some_and(is_number));
-        if is_size {
-            s.truncate(pos);
-        }
-    }
-    matches!(
-        s.as_str(),
-        "v" | "vial"
-            | "rbf"
-            | "2nf"
-            | "3nf"
-            | "vessel"
-            | "tube"
-            | "beaker"
-            | "erlenmeyer"
-            | "pressure-flask"
-            | "test-tube"
-            | "bomb"
-            | "autoclave"
-            | "parr"
-            | "schlenk"
-            | "microcentrifuge"
-            | "NMRtube"
-            | "nmr-tube"
-    )
-}
-
-fn is_valid_reaction_token(tok: &str) -> bool {
-    if matches!(tok, "O2" | "H2" | "N2" | "Ar") {
-        return true;
-    }
-    if let Some(mon) = tok.strip_prefix('=') {
-        return matches!(mon, "TLC" | "LCMS" | "HPLC" | "GC" | "NMR" | "IR" | "MS");
-    }
-    // Photochemistry: hv-blue, hv-400nm_sparge-O2_stir60
-    if let Some(rest) = tok.strip_prefix("hv-") {
-        let mut parts = rest.split('_');
-        let Some(light) = parts.next() else {
-            return false;
-        };
-        let valid_light = (!light.is_empty() && light.chars().all(|c| c.is_ascii_lowercase()))
-            || light.strip_suffix("nm").is_some_and(is_bare_digits);
-        if !valid_light {
-            return false;
-        }
-        return parts.all(|p| is_sparge_part(p) || is_duration_modifier(p));
-    }
-    // Mid-reaction sparge
-    if tok.starts_with("sparge-") {
-        let mut parts = tok.split('_');
-        let Some(first) = parts.next() else {
-            return false;
-        };
-        return is_sparge_part(first) && parts.all(is_duration_modifier);
-    }
-    // Temp change: cool-to--78, warm-to-roomtemp_stir120
-    if tok.starts_with("cool-to-") || tok.starts_with("warm-to-") {
-        let mut parts = tok.split('_');
-        let Some(head) = parts.next() else {
-            return false;
-        };
-        let target = head
-            .strip_prefix("cool-to-")
-            .or_else(|| head.strip_prefix("warm-to-"))
-            .unwrap_or("");
-        let valid_target = matches!(target, "roomtemp" | "reflux" | "rt")
-            || is_signed_number(target)
-            || target.strip_prefix('-').is_some_and(is_signed_number);
-        return valid_target && parts.all(|p| p == "conc" || is_duration_modifier(p));
-    }
-    // Quench in reaction
-    if let Some(rest) = tok.strip_prefix("quench-") {
-        return !rest.is_empty();
-    }
-    // Dilute / treat / reflux
-    if tok.starts_with("dilute-") || tok.starts_with("treat-") {
-        return true;
-    }
-    if tok == "reflux" || tok.starts_with("reflux_") {
-        return tok
-            .split('_')
-            .skip(1)
-            .all(|p| is_temp_modifier(p) || is_duration_modifier(p));
-    }
-    // Leading underscore modifiers (`_stir60`, `_overnight`, `_microwave150_stir30`, `_temp0_stir30`)
-    if let Some(rest) = tok.strip_prefix('_') {
-        return rest
-            .split('_')
-            .all(|p| is_temp_modifier(p) || is_duration_modifier(p));
-    }
-    // Stock solution `[R2-THF-1.0M]_dropwise15_stir30` or `[R1-solv1/solv2-0.5M]`
-    if tok.starts_with('[') {
-        let Some(close) = tok.find(']') else {
-            return false;
-        };
-        let inside = &tok[1..close];
-        let tail = &tok[close + 1..];
-        let mut dash_parts = inside.split('-');
-        let Some(first) = dash_parts.next() else {
-            return false;
-        };
-        if !(is_r_ref(first) || is_solv_ref(first)) {
-            return false;
-        }
-        if dash_parts.next().is_none() {
-            return false;
-        }
-        if tail.is_empty() {
-            return true;
-        }
-        return tail
-            .strip_prefix('_')
-            .is_some_and(|r| r.split('_').all(is_reaction_modifier));
-    }
-    // Reagent / solvent / mixed solvent / crude with optional `~` and modifiers
-    let s = tok.strip_prefix('~').unwrap_or(tok);
-    let mut parts = s.split('_');
-    let Some(base) = parts.next() else {
-        return false;
-    };
-    let valid_base = is_r_ref(base)
-        || is_solv_ref(base)
-        || base == "crude"
-        || base
-            .split_once('/')
-            .is_some_and(|(a, b)| is_solv_ref(a) && is_solv_ref(b));
-    if !valid_base {
-        return false;
-    }
-    parts.all(is_reaction_modifier)
-}
-
-fn is_valid_workup_token(tok: &str) -> bool {
-    if matches!(
-        tok,
-        "none"
-            | "conc"
-            | "con"
-            | "concentrate"
-            | "concentrated"
-            | "dry"
-            | "filter"
-            | "filt"
-            | "extract"
-            | "saltNaCl"
-            | "charcoal"
-    ) {
-        return true;
-    }
-    if tok.starts_with("cool-to-") || tok.starts_with("warm-to-") {
-        return true;
-    }
-    if tok.starts_with("conc-")
-        || tok.starts_with("quench-")
-        || tok.starts_with("q-")
-        || tok.starts_with("transfer-")
-        || tok.starts_with("dilute-")
-        || tok.starts_with("partition-")
-        || tok.starts_with("extract-")
-        || tok.starts_with("ext-")
-        || tok.starts_with("wash-")
-        || tok.starts_with("w-")
-        || tok.starts_with("dry-")
-        || tok.starts_with("filter-")
-        || tok.starts_with("pHAdj-")
-        || tok.starts_with("treat-")
-        || tok.starts_with("azeotrope-")
-        || tok.starts_with("triturate-")
-        || tok.starts_with("precipitate-")
-        || tok.starts_with("store-")
-    {
-        return true;
-    }
-    false
-}
-
-fn is_valid_purification_token(tok: &str) -> bool {
-    if tok.starts_with("flash-")
-        || tok.starts_with("cc-")
-        || tok.starts_with("gravity-")
-        || tok.starts_with("load-")
-        || tok.starts_with("ptlc-")
-        || tok.starts_with("recryst-")
-        || tok.starts_with("triturate-")
-        || tok.starts_with("distill")
-        || tok.starts_with("dist-")
-        || tok.starts_with("telescope-")
-        || tok.starts_with("product-")
-        || tok.starts_with("HPLC")
-        || tok.starts_with("prepHPLC")
-    {
-        return true;
-    }
-    // Eluent: A/B-10%, A/B-0to50%, [hex-0.5%NEt3]/EtOAc-10%, "Polar Express"/hex-10%
-    if tok.contains('/') && tok.ends_with('%') {
-        return true;
-    }
-    false
-}
-
-fn is_reaction_modifier(p: &str) -> bool {
-    is_temp_modifier(p)
-        || is_delivery_modifier(p)
-        || is_duration_modifier(p)
-        || matches!(p, "soln" | "susp")
-}
-
-fn is_temp_modifier(p: &str) -> bool {
-    if matches!(p, "roomtemp" | "reflux" | "rt") {
-        return true;
-    }
-    if let Some(rest) = p.strip_prefix("temp") {
-        return is_signed_number(rest) || rest.strip_prefix('-').is_some_and(is_signed_number);
-    }
-    if let Some(rest) = p.strip_prefix("microwave") {
-        return is_bare_digits(rest);
-    }
-    false
-}
-
-fn is_delivery_modifier(p: &str) -> bool {
-    if let Some(rest) = p.strip_prefix("dropwise") {
-        return rest.is_empty() || is_bare_digits(rest);
-    }
-    if let Some(rest) = p.strip_prefix("portions") {
-        if rest.is_empty() || rest == "-unspec" || is_bare_digits(rest) {
-            return true;
-        }
-        if let Some((n, t)) = rest.split_once('-') {
-            return is_bare_digits(n) && t.strip_suffix("min").is_some_and(is_bare_digits);
-        }
-    }
-    false
-}
-
-fn is_duration_modifier(p: &str) -> bool {
-    if p == "overnight" {
-        return true;
-    }
-    if let Some(rest) = p.strip_prefix("stir") {
-        let num = rest
-            .strip_suffix("min")
-            .or_else(|| rest.strip_suffix("hr"))
-            .or_else(|| rest.strip_suffix("days"))
-            .or_else(|| rest.strip_suffix("day"))
-            .unwrap_or(rest);
-        return is_bare_digits(num) || is_decimal_number(num);
-    }
-    if let Some(rest) = p.strip_prefix("sonicate") {
-        if rest.is_empty() || rest.starts_with("-until-") || rest == "-homog" {
-            return true;
-        }
-        let num = rest.strip_suffix("min").unwrap_or(rest);
-        return is_bare_digits(num) || is_decimal_number(num);
-    }
-    if let Some(rest) = p.strip_prefix("until-") {
-        return !rest.is_empty();
-    }
-    false
-}
-
-fn is_sparge_part(p: &str) -> bool {
-    p.strip_prefix("sparge-").is_some_and(|gas| {
-        matches!(
-            gas.to_ascii_lowercase().as_str(),
-            "ar" | "n2" | "o2" | "o3" | "co" | "h2"
-        )
-    })
-}
-
-fn strip_inline_monitoring(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(idx) = rest.find("|=") {
-        out.push_str(&rest[..idx]);
-        let after = &rest[idx + 2..];
-        let skip = after
-            .find(|c: char| !c.is_ascii_alphanumeric())
-            .unwrap_or(after.len());
-        rest = &after[skip..];
-    }
-    out.push_str(rest);
-    out.trim().to_owned()
-}
-
-fn is_r_ref(s: &str) -> bool {
-    s.strip_prefix('R').is_some_and(is_bare_digits)
-}
-
-fn is_solv_ref(s: &str) -> bool {
-    s == "solv" || s.strip_prefix("solv").is_some_and(is_bare_digits)
-}
-
-fn is_bare_digits(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
-}
-
-fn is_signed_number(s: &str) -> bool {
-    let rest = s.strip_prefix('-').unwrap_or(s);
-    is_bare_digits(rest) || is_decimal_number(rest)
-}
-
-fn is_number(s: &str) -> bool {
-    !s.is_empty() && s.parse::<f64>().is_ok()
-}
-
-fn is_decimal_number(s: &str) -> bool {
-    s.split_once('.')
-        .is_some_and(|(a, b)| is_bare_digits(a) && is_bare_digits(b))
-}
-
-fn validate_reagents_section(cleaned: &str, issues: &mut Vec<DslValidationIssue>) {
-    let mut in_reagents = false;
-    let mut seen_keys = std::collections::BTreeSet::new();
-
-    for raw in cleaned.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line == "REAGENTS:" {
-            in_reagents = true;
-            continue;
-        }
-        if line.starts_with("SETUP_")
-            || line.starts_with("REACTION_")
-            || line.starts_with("WORKUP_")
-            || line.starts_with("PURIFICATION_")
-            || line.starts_with("NOTES_")
-        {
-            in_reagents = false;
-            continue;
-        }
-        if !in_reagents {
-            continue;
-        }
-
-        let Some((raw_key, raw_val)) = line.split_once('=') else {
-            continue;
-        };
-        let key = raw_key.trim();
-        if !super::parser::is_reagent_header_key(key) {
-            continue;
-        }
-        if !seen_keys.insert(key.to_owned()) {
+    for row in rows {
+        if !seen_keys.insert(row.key.clone()) {
             push_issue(
                 issues,
-                "REAGENTS:",
+                DslIssueSection::Reagents,
+                DslIssueCode::DuplicateReagentKey,
                 DslIssueSeverity::Error,
-                format!("Duplicate key \"{key}\" in REAGENTS: section"),
-                Some(line),
+                format!("Duplicate key \"{}\" in REAGENTS: section", row.key),
+                Some(&row.raw_line),
                 Some("Give each reagent or solvent a unique key (e.g., R1, R2, solv1, solv2)"),
             );
         }
 
-        let val = raw_val.trim();
-        let (_name, amounts_opt) = super::parser::split_trailing_amounts(val);
-        let Some(amounts) = amounts_opt else {
-            continue;
+        if let Some(entry) = &row.entry {
+            check_parsed_positive(&entry.amount, MassMg::get, &row.key, &row.raw_line, issues);
+            check_parsed_positive(
+                &entry.volume,
+                VolumeMl::get,
+                &row.key,
+                &row.raw_line,
+                issues,
+            );
+            check_parsed_positive(&entry.mmol, MolesMmol::get, &row.key, &row.raw_line, issues);
+            check_parsed_positive(
+                &entry.equiv,
+                Equivalence::get,
+                &row.key,
+                &row.raw_line,
+                issues,
+            );
+            check_parsed_positive(
+                &entry.concentration,
+                MolarityM::get,
+                &row.key,
+                &row.raw_line,
+                issues,
+            );
+        }
+
+        for bad in &row.extra_non_positive {
+            push_issue(
+                issues,
+                DslIssueSection::Reagents,
+                DslIssueCode::NonPositiveQuantity,
+                DslIssueSeverity::Error,
+                format!(
+                    "Non-positive quantity \"{bad}\" for {}; expected a positive value",
+                    row.key
+                ),
+                Some(&row.raw_line),
+                Some("Provide positive quantities or omit optional parenthesized amounts"),
+            );
+        }
+    }
+}
+
+fn check_parsed_positive<T: Copy>(
+    slot: &Option<ParsedValue<T>>,
+    extract: fn(T) -> f64,
+    key: &str,
+    raw_line: &str,
+    issues: &mut Vec<DslValidationIssue>,
+) {
+    if let Some(pv) = slot {
+        let is_invalid = match pv.value {
+            None => true,
+            Some(v) => extract(v) <= 0.0,
         };
-        let inner = amounts
-            .trim()
-            .strip_prefix('(')
-            .and_then(|s| s.strip_suffix(')'))
-            .unwrap_or(amounts.trim());
-        for part in inner.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            let is_neg = part.starts_with('-');
-            let abs_part = part.strip_prefix('-').unwrap_or(part).trim();
-            if let Some((num_str, unit)) = super::parser::split_num_and_rest(abs_part) {
-                if let Ok(mag) = num_str.parse::<f64>() {
-                    let signed = if is_neg { -mag } else { mag };
-                    let is_pct = unit == "%" || unit.starts_with("% ");
-                    if (is_pct && signed < 0.0) || (!is_pct && signed <= 0.0) {
-                        push_issue(
-                            issues,
-                            "REAGENTS:",
-                            DslIssueSeverity::Error,
-                            format!(
-                                "Non-positive quantity \"{part}\" for {key}; expected a positive value"
-                            ),
-                            Some(line),
-                            Some("Provide positive quantities or omit optional parenthesized amounts"),
-                        );
-                    }
-                }
-            }
+        if is_invalid {
+            push_issue(
+                issues,
+                DslIssueSection::Reagents,
+                DslIssueCode::NonPositiveQuantity,
+                DslIssueSeverity::Error,
+                format!(
+                    "Non-positive quantity \"{}\" for {key}; expected a positive value",
+                    pv.raw
+                ),
+                Some(raw_line),
+                Some("Provide positive quantities or omit optional parenthesized amounts"),
+            );
         }
     }
 }

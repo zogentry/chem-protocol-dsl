@@ -1,13 +1,18 @@
 #![deny(clippy::all)]
 #![forbid(unsafe_code)]
 
+use chem_protocol_dsl::protocol_dsl::parse_setup;
 use chem_protocol_dsl::{
     auto_format_protocol, build_correction_prompt, clean_dsl_response, compact_dsl_to_protocol_ir,
     decode_dsl, decode_dsl_with_table, encode_protocol, extract_reagents, format_issues,
     is_compact_dsl, parse_compact_dsl, rehydrate_prose, validate_compact_dsl,
-    validate_dsl_with_chemistry, validate_partial_dsl, DecoderOptions, DslIssueSeverity,
-    EncoderOptions, LlmRequest, ReagentTableEntry, ValidatorOptions, CORRECTION_PROMPT,
-    DEFAULT_MODEL, DSL_SYSTEM_PROMPT_V55, MAX_CORRECTION_ATTEMPTS,
+    validate_dsl_with_chemistry, validate_partial_dsl, Atmosphere, DecoderOptions, DslIssueCode,
+    DslIssueSection, DslIssueSeverity, DslStepTokens, DurationSpec, EncoderOptions, LlmRequest,
+    MassMg, MolarityM, MolesMmol, MonitorMethod, ParsedDsl, Percent, Pressure, PressureUnit,
+    PurificationMethod, PurificationToken, ReactionDelivery, ReactionModifier, ReactionTemp,
+    ReactionToken, ReagentTableEntry, SetupAtmosphere, SetupToken, SonicateSpec, ValidatorOptions,
+    VesselSize, VolumeMl, WorkupOp, CORRECTION_PROMPT, DEFAULT_MODEL, DSL_SYSTEM_PROMPT_V55,
+    MAX_CORRECTION_ATTEMPTS,
 };
 use std::collections::BTreeMap;
 
@@ -264,9 +269,17 @@ PURIFICATION_extract-EtOAc|product-oil
     );
     // DCM bp = 39.6 °C, unsealed at 90 °C -> physical chemistry critic catches it!
     assert!(
-        res.issues.iter().any(|i| i.section == "CHEMISTRY"),
+        res.issues.iter().any(|i| {
+            i.section == DslIssueSection::Chemistry
+                && i.code == DslIssueCode::SolventBoilingPointExceeded
+        }),
         "expected CHEMISTRY boiling-point finding, got:\n{formatted}"
     );
+    assert!(res.has_code(DslIssueCode::UndeclaredReagentReference));
+    assert!(res.has_code(DslIssueCode::ConcentrationInReaction));
+    assert!(res.has_code(DslIssueCode::InventedWorkupToken));
+    assert!(res.has_code(DslIssueCode::ReagentReferenceInWorkup));
+    assert!(res.has_code(DslIssueCode::WorkupTokenInPurification));
 
     // 2. Partial streaming validation allows missing WORKUP_ and PURIFICATION_
     let partial = validate_partial_dsl("SETUP_rbf;\nREACTION_solv1+R1_roomtemp;").unwrap();
@@ -1330,13 +1343,24 @@ WORKUP_conc;
 PURIFICATION_none";
     let parsed = parse_compact_dsl(dsl);
     assert_eq!(parsed.product, "compound (2.4a)");
-    assert_eq!(parsed.reagents["R1"].amount.as_deref(), Some("5g"));
-    assert_eq!(
-        parsed.reagents["R2"].concentration.as_deref(),
-        Some("2.5 M in hexanes")
-    );
-    assert_eq!(parsed.reagents["R2"].volume.as_deref(), Some("12mL"));
-    assert_eq!(parsed.reagents["solv1"].volume.as_deref(), Some("1L"));
+    let r1_amt = parsed.reagents["R1"].amount.as_ref().unwrap();
+    assert_eq!(r1_amt.as_str(), "5g");
+    assert_eq!(r1_amt.get(), Some(MassMg::new(5000.0).unwrap()));
+    let r2_conc = parsed.reagents["R2"].concentration.as_ref().unwrap();
+    assert_eq!(r2_conc.as_str(), "2.5 M in hexanes");
+    assert_eq!(r2_conc.get(), Some(MolarityM::new(2.5).unwrap()));
+    let r2_vol = parsed.reagents["R2"].volume.as_ref().unwrap();
+    assert_eq!(r2_vol.as_str(), "12mL");
+    assert_eq!(r2_vol.get(), Some(VolumeMl::new(12.0).unwrap()));
+    let solv1_vol = parsed.reagents["solv1"].volume.as_ref().unwrap();
+    assert_eq!(solv1_vol.as_str(), "1L");
+    assert_eq!(solv1_vol.get(), Some(VolumeMl::new(1000.0).unwrap()));
+    let prod_amt = parsed.product_amount.as_ref().unwrap();
+    assert_eq!(prod_amt.as_str(), "2.5 g");
+    assert_eq!(prod_amt.get(), Some(MassMg::new(2500.0).unwrap()));
+    let prod_yld = parsed.product_yield.as_ref().unwrap();
+    assert_eq!(prod_yld.as_str(), "85%");
+    assert_eq!(prod_yld.get(), Some(Percent::new(85.0).unwrap()));
 
     let ir = compact_dsl_to_protocol_ir(&parsed);
     let r1 = ir.reagents.iter().find(|r| r.id == "R1").unwrap();
@@ -1368,4 +1392,515 @@ PURIFICATION_none";
         formatted.contains("-5g") && formatted.contains("0g"),
         "expected both -5g and 0g diagnostics: {formatted}"
     );
+}
+
+#[test]
+fn typed_parsed_value_ast_roundtrips_and_enforces_header_bounds() {
+    let dsl = "\
+REAGENTS:
+PRODUCT = ester product (2.5 mL, 88%)
+R1 = substrate (500 µg, 0.01 mol, 1.0 eq.)
+R2 = n-BuLi (2.5 M in hexanes, 4.0 mL, 10 mmol, 1.0 equiv)
+solv1 = THF (20 mL, 0.5 M)
+
+SETUP_~rbf-250ml_(n2)|=LCMS;
+REACTION_solv1+R1_temp0 | [R2-THF-2.5M]_dropwise15_stir30;
+WORKUP_extract-EtOAc-x3|conc-azeotrope-toluene-40C-x2;
+PURIFICATION_distill-vacuum-45C-10mmHg|product-colorless-oil";
+
+    let parsed = parse_compact_dsl(dsl);
+    assert_eq!(parsed.product_amount.as_ref().unwrap().as_str(), "2.5 mL");
+    assert_eq!(parsed.product_amount.as_ref().unwrap().get(), None);
+    assert_eq!(
+        parsed.product_yield.as_ref().unwrap().get(),
+        Some(Percent::new(88.0).unwrap())
+    );
+    assert_eq!(
+        parsed.reagents["R1"].amount.as_ref().unwrap().get(),
+        Some(MassMg::new(0.5).unwrap())
+    );
+    assert_eq!(
+        parsed.reagents["R1"].mmol.as_ref().unwrap().get(),
+        Some(MolesMmol::new(10.0).unwrap())
+    );
+
+    // Typed AST survives JSON serialization/deserialization cleanly
+    let json = serde_json::to_string(&parsed).unwrap();
+    let roundtripped: ParsedDsl = serde_json::from_str(&json).unwrap();
+    assert_eq!(roundtripped, parsed);
+
+    let val = validate_dsl_with_chemistry(dsl).unwrap();
+    assert!(val.valid, "issues: {}", format_issues(&val.issues));
+    let prose = decode_dsl_with_table(dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(prose.contains("2.5 mL, 88% yield"), "prose: {prose}");
+    assert!(
+        prose.contains("vacuum distillation (bp 45 \u{00B0}C, 10 mmHg)"),
+        "prose: {prose}"
+    );
+
+    // Overwritten non-positive slot (0g followed by 5g), 0 M molarity, and >100% yield are all caught
+    let invalid_dsl = "\
+REAGENTS:
+PRODUCT = p (120%)
+R1 = sub (0g, 5g, 1.0 mmol, 1.0 equiv)
+R2 = base (0 M in THF)
+solv1 = THF
+
+SETUP_rbf;
+REACTION_solv1+R1+R2_roomtemp;
+WORKUP_none;
+PURIFICATION_none";
+
+    let bad = validate_dsl_with_chemistry(invalid_dsl).unwrap();
+    assert!(!bad.valid);
+    assert!(bad.has_code(DslIssueCode::NonPositiveQuantity));
+    assert!(bad.has_code(DslIssueCode::YieldOutOfRange));
+    let np_count = bad
+        .issues
+        .iter()
+        .filter(|i| {
+            i.section == DslIssueSection::Reagents && i.code == DslIssueCode::NonPositiveQuantity
+        })
+        .count();
+    assert_eq!(
+        np_count, 2,
+        "expected both overwritten 0g and 0 M flagged: {:?}",
+        bad.issues
+    );
+    assert!(bad.issues.iter().any(|i| {
+        i.section == DslIssueSection::Chemistry && i.code == DslIssueCode::YieldOutOfRange
+    }));
+}
+
+#[test]
+fn typed_setup_info_closed_sets_and_custom_glassware_fallback() {
+    let setup_parr = parse_setup("SETUP_~rbf-250ml_(n2)|H2-50psi-80C|=LCMS;");
+    assert!(setup_parr.dried);
+    assert!(setup_parr.sealed);
+    assert_eq!(
+        setup_parr.atmosphere,
+        Some(SetupAtmosphere::Standard(Atmosphere::Nitrogen))
+    );
+    assert_eq!(
+        setup_parr.vessel_size,
+        Some(VesselSize::Ml(VolumeMl::new(250.0).unwrap()))
+    );
+    assert_eq!(setup_parr.monitor, Some(MonitorMethod::Lcms));
+    let press = setup_parr.pressure.as_ref().unwrap();
+    assert_eq!(press.gas, SetupAtmosphere::Standard(Atmosphere::Hydrogen));
+    assert_eq!(
+        press.pressure,
+        Pressure::new(50.0, PressureUnit::Psi).unwrap()
+    );
+    assert_eq!(press.temperature.unwrap().get(), 80.0);
+
+    let setup_dram = parse_setup("SETUP_v-8dram|CO-balloon;");
+    assert_eq!(setup_dram.vessel_size, Some(VesselSize::Drams(8.0)));
+    assert_eq!(setup_dram.vessel_size.unwrap().format_prose(), "8-dram");
+    assert_eq!(
+        setup_dram.atmosphere,
+        Some(SetupAtmosphere::Other("co".to_owned()))
+    );
+    assert_eq!(
+        setup_dram.atmosphere.as_ref().unwrap().to_ir_atmosphere(),
+        Atmosphere::Air
+    );
+    assert_eq!(setup_dram.atmosphere.as_ref().unwrap().format_prose(), "CO");
+
+    let setup_liter = parse_setup("SETUP_rbf-1L;");
+    assert_eq!(setup_liter.vessel_size, Some(VesselSize::Liters(1.0)));
+    assert_eq!(setup_liter.vessel_size.unwrap().volume_ml().get(), 1000.0);
+    assert_eq!(setup_liter.vessel_size.unwrap().format_prose(), "1 L");
+
+    // Custom free-form glassware stays lenient (Warning only) and decodes cleanly
+    let custom_dsl = "\
+REAGENTS:
+PRODUCT = target
+R1 = substrate
+solv1 = THF
+
+SETUP_custom-jacketed-vessel-100ml_(ar);
+REACTION_solv1+R1_roomtemp;
+WORKUP_none;
+PURIFICATION_none";
+
+    let parsed = parse_compact_dsl(custom_dsl);
+    assert!(matches!(
+        &parsed.steps[0].tokens,
+        DslStepTokens::Setup(s)
+            if matches!(s.tokens.as_slice(), [SetupToken::Raw(r)] if r == "custom-jacketed-vessel-100ml_(ar)")
+                && s.info.vessel == "custom-jacketed-vessel"
+                && s.info.vessel_size == Some(VesselSize::Ml(VolumeMl::new(100.0).unwrap()))
+                && s.info.atmosphere == Some(SetupAtmosphere::Standard(Atmosphere::Argon))
+    ));
+    let val = validate_compact_dsl(custom_dsl, ValidatorOptions::default()).unwrap();
+    assert!(val.valid, "custom glassware should warn, not fail");
+    assert!(val.has_code(DslIssueCode::UnknownSetupToken));
+    let ir_custom = compact_dsl_to_protocol_ir(&parsed);
+    assert_eq!(ir_custom.vessel.as_deref(), Some("custom-jacketed-vessel"));
+    let prose = decode_dsl_with_table(custom_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        prose.contains("Substrate was dissolved in THF at room temperature under Ar."),
+        "prose: {prose}"
+    );
+}
+
+#[test]
+fn typed_step_tokens_raw_fallback_and_programmatic_issue_codes() {
+    // Unknown/exotic wet-lab tokens fall back to Raw(String), warn cleanly, and never crash decoding
+    let exotic_dsl = "\
+REAGENTS:
+PRODUCT = purified peptide
+R1 = substrate
+solv1 = DMF
+
+SETUP_rbf|custom-manifold;
+REACTION_solv1+R1_add-dropwise | unknown-step;
+WORKUP_extract-EtOAc-x3|dialysis-membrane;
+PURIFICATION_custom-chromatotron|product-sticky-wax";
+
+    let parsed = parse_compact_dsl(exotic_dsl);
+    assert!(matches!(
+        &parsed.steps[0].tokens,
+        DslStepTokens::Setup(s) if matches!(s.tokens.get(1), Some(SetupToken::Raw(r)) if r == "custom-manifold")
+    ));
+    assert!(matches!(
+        &parsed.steps[1].tokens,
+        DslStepTokens::Reaction(r)
+            if matches!(
+                r.phases[0].tokens.get(1),
+                Some(ReactionToken::ReagentRef { modifiers, .. })
+                if matches!(modifiers.first(), Some(ReactionModifier::Delivery(ReactionDelivery::Dropwise { has_add_prefix: true, .. })))
+            ) && matches!(r.phases[1].tokens.first(), Some(ReactionToken::Raw(raw)) if raw == "unknown-step")
+    ));
+    assert!(matches!(
+        &parsed.steps[2].tokens,
+        DslStepTokens::Workup(w)
+            if matches!(w.tokens[0].op, WorkupOp::Extract { repeats: 3, .. })
+                && matches!(&w.tokens[1].op, WorkupOp::Raw(raw) if raw == "dialysis-membrane")
+    ));
+    assert!(matches!(
+        &parsed.steps[3].tokens,
+        DslStepTokens::Purification(p)
+            if matches!(&p.tokens[0], PurificationToken::Raw(raw) if raw == "custom-chromatotron")
+                && matches!(&p.tokens[1], PurificationToken::ProductAppearance(app) if app == "sticky-wax")
+                && p.info.method.is_none()
+    ));
+
+    let warn_res = validate_compact_dsl(exotic_dsl, ValidatorOptions::default()).unwrap();
+    assert!(warn_res.valid);
+    assert!(warn_res.has_code(DslIssueCode::UnknownSetupToken));
+    assert!(warn_res.has_code(DslIssueCode::UnknownReactionToken));
+    assert!(warn_res.has_code(DslIssueCode::UnknownWorkupToken));
+    assert!(warn_res.has_code(DslIssueCode::UnknownPurificationToken));
+
+    let prose = decode_dsl_with_table(exotic_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(prose.contains("extracted with EtOAc (3\u{00D7})"));
+    assert!(prose.contains("as a sticky wax"));
+
+    // Comprehensive programmatic DslIssueCode + DslIssueSection coverage across hard errors
+    let bad_dsl = "\
+REAGENTS:
+R1 = sub (0 mg)
+R1 = dup (-2 mmol)
+solv1 = DCM
+
+SETUP_rbf
+REACTION_solv1+R1_roomtemp
+WORKUP_none
+PURIFICATION_none";
+
+    let err_res = validate_dsl_with_chemistry(bad_dsl).unwrap();
+    assert!(!err_res.valid);
+    for expected in [
+        (DslIssueSection::Reagents, DslIssueCode::DuplicateReagentKey),
+        (DslIssueSection::Reagents, DslIssueCode::NonPositiveQuantity),
+        (DslIssueSection::Reagents, DslIssueCode::MissingProduct),
+        (DslIssueSection::Setup, DslIssueCode::InvalidSectionFormat),
+        (
+            DslIssueSection::Reaction,
+            DslIssueCode::InvalidSectionFormat,
+        ),
+        (DslIssueSection::Workup, DslIssueCode::InvalidSectionFormat),
+    ] {
+        assert!(
+            err_res
+                .issues
+                .iter()
+                .any(|i| i.section == expected.0 && i.code == expected.1),
+            "missing {:?} in {:?}",
+            expected,
+            err_res.issues
+        );
+    }
+
+    // Also verify token-level errors when lines properly terminate with `;`
+    let bad_tokens_dsl = "\
+REAGENTS:
+PRODUCT = p
+R1 = sub (10 mg, 1 mmol, 1 equiv)
+solv1 = DCM
+
+SETUP_rbf|=ODD;
+REACTION_solv1+1.5+42+R9_temp90+conc+bad@tok;
+WORKUP_R1|solv1_stir10|dil-water|bad@wu;
+PURIFICATION_extract-EtOAc|bad@purif";
+
+    let tok_res = validate_dsl_with_chemistry(bad_tokens_dsl).unwrap();
+    assert!(!tok_res.valid);
+    for expected in [
+        (
+            DslIssueSection::Setup,
+            DslIssueCode::UnusualMonitoringMethod,
+        ),
+        (DslIssueSection::Reaction, DslIssueCode::StrayDecimalNumber),
+        (
+            DslIssueSection::Reaction,
+            DslIssueCode::BareNumberInReaction,
+        ),
+        (
+            DslIssueSection::Reaction,
+            DslIssueCode::ConcentrationInReaction,
+        ),
+        (
+            DslIssueSection::Reaction,
+            DslIssueCode::InvalidTokenCharacters,
+        ),
+        (
+            DslIssueSection::Reaction,
+            DslIssueCode::UndeclaredReagentReference,
+        ),
+        (
+            DslIssueSection::Workup,
+            DslIssueCode::ReagentReferenceInWorkup,
+        ),
+        (
+            DslIssueSection::Workup,
+            DslIssueCode::ReagentAdditionInWorkup,
+        ),
+        (DslIssueSection::Workup, DslIssueCode::InventedWorkupToken),
+        (
+            DslIssueSection::Workup,
+            DslIssueCode::InvalidTokenCharacters,
+        ),
+        (
+            DslIssueSection::Purification,
+            DslIssueCode::WorkupTokenInPurification,
+        ),
+        (
+            DslIssueSection::Purification,
+            DslIssueCode::InvalidTokenCharacters,
+        ),
+    ] {
+        assert!(
+            tok_res
+                .issues
+                .iter()
+                .any(|i| i.section == expected.0 && i.code == expected.1),
+            "missing {:?} in {:?}",
+            expected,
+            tok_res.issues
+        );
+    }
+
+    // format_issues preserves human-readable section labels for correction prompts
+    let rendered = format_issues(&tok_res.issues);
+    assert!(rendered.contains("- [SETUP_] WARNING:"));
+    assert!(rendered.contains("- [REACTION_] ERROR:"));
+    assert!(rendered.contains("- [WORKUP_] ERROR:"));
+    assert!(rendered.contains("- [PURIFICATION_] ERROR:"));
+
+    // Distillation method keeps typed DistillSpec on PurificationMethod
+    let parsed_dist = parse_compact_dsl("PURIFICATION_distill-vacuum-bp78-80|product-oil");
+    assert!(matches!(
+        &parsed_dist.steps[0].tokens,
+        DslStepTokens::Purification(p)
+            if matches!(
+                &p.info.method,
+                Some(PurificationMethod::Distill(spec))
+                if spec.is_vacuum && spec.bp_range.as_deref() == Some("78\u{2013}80")
+            )
+    ));
+}
+
+#[test]
+fn single_parse_parity_and_boundary_regressions() {
+    // 1. Standalone modifiers without leading `_` split cleanly (microwave150_stir30 & sonicate15_stir30)
+    let mw_dsl = "\
+REAGENTS:
+PRODUCT = coupled product
+R1 = substrate (100 mg, 1.0 mmol, 1.0 equiv)
+solv1 = DCM (5 mL)
+
+SETUP_rbf;
+REACTION_solv1+R1 | microwave150_stir30 | sonicate15_stir30 | stir-foo;
+WORKUP_none;
+PURIFICATION_none";
+
+    let parsed_mw = parse_compact_dsl(mw_dsl);
+    assert!(matches!(
+        &parsed_mw.steps[1].tokens,
+        DslStepTokens::Reaction(r)
+            if matches!(
+                r.phases[1].tokens.first(),
+                Some(ReactionToken::ModifiersOnly {
+                    has_leading_underscore: false,
+                    valid: false,
+                    modifiers,
+                    ..
+                }) if matches!(
+                    modifiers.as_slice(),
+                    [
+                        ReactionModifier::Temp(ReactionTemp::Microwave(pv)),
+                        ReactionModifier::Duration(DurationSpec::Minutes(m)),
+                    ] if pv.get().is_some_and(|t| (t.get() - 150.0).abs() < 1e-6) && (*m - 30.0).abs() < 1e-6
+                )
+            ) && matches!(
+                r.phases[2].tokens.first(),
+                Some(ReactionToken::ModifiersOnly {
+                    has_leading_underscore: false,
+                    valid: false,
+                    modifiers,
+                    ..
+                }) if matches!(
+                    modifiers.as_slice(),
+                    [
+                        ReactionModifier::Sonicate(SonicateSpec::Minutes(15)),
+                        ReactionModifier::Duration(DurationSpec::Minutes(m)),
+                    ] if (*m - 30.0).abs() < 1e-6
+                )
+            ) && matches!(r.phases[3].tokens.first(), Some(ReactionToken::Raw(raw)) if raw == "stir-foo")
+    ));
+
+    let mw_val = validate_dsl_with_chemistry(mw_dsl).unwrap();
+    assert!(!mw_val.valid);
+    assert!(
+        mw_val.issues.iter().any(|i| {
+            i.section == DslIssueSection::Chemistry
+                && i.code == DslIssueCode::SolventBoilingPointExceeded
+        }),
+        "expected microwave150_stir30 to trigger SolventBoilingPointExceeded on unsealed DCM: {:?}",
+        mw_val.issues
+    );
+    assert!(mw_val.has_code(DslIssueCode::UnknownReactionToken));
+    let mw_prose = decode_dsl_with_table(mw_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        mw_prose.contains("heated under microwave irradiation at 150 \u{00B0}C for 30 min."),
+        "prose: {mw_prose}"
+    );
+    assert!(
+        mw_prose.contains("sonicated for 15 min.") && mw_prose.contains("stirred for 30 min."),
+        "prose: {mw_prose}"
+    );
+
+    // 2. Malformed stock bracket with trailing modifiers ([R9-]_stir30) still catches UndeclaredReagentReference
+    let bad_stock_dsl = "\
+REAGENTS:
+PRODUCT = p
+R1 = sub (10 mg, 1.0 mmol, 1.0 equiv)
+solv1 = THF
+
+SETUP_rbf;
+REACTION_solv1+R1 | [R9-]_stir30;
+WORKUP_none;
+PURIFICATION_none";
+    let stock_res = validate_dsl_with_chemistry(bad_stock_dsl).unwrap();
+    assert!(!stock_res.valid);
+    assert!(stock_res.has_code(DslIssueCode::UndeclaredReagentReference));
+    assert!(stock_res.has_code(DslIssueCode::UnknownReactionToken));
+
+    // 3. Multi-reagent + phase preserves modifiers on non-R# named reagents (solv1+Et3N_dropwise_stir30)
+    let named_dsl = "\
+REAGENTS:
+PRODUCT = product
+R1 = alcohol
+solv1 = THF
+
+SETUP_rbf;
+REACTION_solv1+R1_roomtemp | solv1+Et3N_dropwise_stir30;
+WORKUP_none;
+PURIFICATION_flash-normal|MeCN/H2O-10%-buffer|product-oil";
+
+    let parsed_named = parse_compact_dsl(named_dsl);
+    assert!(matches!(
+        &parsed_named.steps[1].tokens,
+        DslStepTokens::Reaction(r)
+            if matches!(
+                r.phases[1].tokens.get(1),
+                Some(ReactionToken::NamedReagent { name, modifiers, .. })
+                if name == "Et3N"
+                    && matches!(
+                        modifiers.as_slice(),
+                        [
+                            ReactionModifier::Delivery(ReactionDelivery::Dropwise { minutes: None, has_add_prefix: false }),
+                            ReactionModifier::Duration(DurationSpec::Minutes(m)),
+                        ] if (*m - 30.0).abs() < 1e-6
+                    )
+            )
+    ));
+    let named_val = validate_compact_dsl(named_dsl, ValidatorOptions::default()).unwrap();
+    assert!(named_val.valid);
+    assert!(named_val.has_code(DslIssueCode::UnknownReactionToken));
+    assert!(named_val.has_code(DslIssueCode::UnknownPurificationToken));
+    let named_prose = decode_dsl_with_table(named_dsl, &[], &DecoderOptions::default()).unwrap();
+    assert!(
+        named_prose.contains("Et3N was dissolved in THF dropwise.")
+            && named_prose.contains("The reaction mixture was stirred for 30 min."),
+        "prose: {named_prose}"
+    );
+    assert!(
+        named_prose.contains("silica gel flash column chromatography")
+            && named_prose.contains("as an oil."),
+        "prose: {named_prose}"
+    );
+
+    // 4. Header yield (0% and 100% valid vs -1% invalid), 0 mL/mmol/equiv slots, and VesselSize JSON bounds
+    let zero_ok = "\
+REAGENTS:
+PRODUCT = p (0%)
+R1 = sub (10 mg, 1.0 mmol, 1.0 equiv)
+solv1 = THF
+
+SETUP_rbf;
+REACTION_solv1+R1_roomtemp;
+WORKUP_none;
+PURIFICATION_none";
+    assert!(validate_dsl_with_chemistry(zero_ok).unwrap().valid);
+
+    let full_ok = zero_ok.replace("(0%)", "(100%)");
+    assert!(validate_dsl_with_chemistry(&full_ok).unwrap().valid);
+
+    let neg_pct = zero_ok.replace("(0%)", "(-1%)");
+    let neg_res = validate_dsl_with_chemistry(&neg_pct).unwrap();
+    assert!(!neg_res.valid);
+    assert!(neg_res.issues.iter().any(|i| {
+        i.section == DslIssueSection::Reagents && i.code == DslIssueCode::NonPositiveQuantity
+    }));
+
+    let zero_slots = "\
+REAGENTS:
+PRODUCT = p
+R1 = sub (0 mL, 0 mmol, 0 equiv)
+solv1 = THF
+
+SETUP_rbf;
+REACTION_solv1+R1_roomtemp;
+WORKUP_none;
+PURIFICATION_none";
+    let slot_res = validate_compact_dsl(zero_slots, ValidatorOptions::default()).unwrap();
+    assert!(!slot_res.valid);
+    assert_eq!(
+        slot_res
+            .issues
+            .iter()
+            .filter(|i| i.code == DslIssueCode::NonPositiveQuantity)
+            .count(),
+        3
+    );
+
+    assert!(serde_json::from_str::<VesselSize>(r#"{"unit":"liters","value":-1.0}"#).is_err());
+    assert!(serde_json::from_str::<VesselSize>(r#"{"unit":"drams","value":-0.5}"#).is_err());
+    let valid_liters: VesselSize =
+        serde_json::from_str(r#"{"unit":"liters","value":2.0}"#).unwrap();
+    assert_eq!(valid_liters.volume_ml().get(), 2000.0);
 }
