@@ -95,6 +95,9 @@ pub enum DslIssueCode {
     UnknownPurificationToken,
     SolventBoilingPointExceeded,
     PressurizedSuperheatedMissingSafetyNote,
+    PyrophoricMissingSafetyNote,
+    IncompatibleHazardMissingSafetyNote,
+    ToxicGasMissingSafetyNote,
     #[serde(rename = "yield_over_100")]
     YieldOver100,
     YieldOutOfRange,
@@ -266,6 +269,15 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
                 }
                 ValidationCode::PressurizedSuperheatedMissingSafetyNote => {
                     DslIssueCode::PressurizedSuperheatedMissingSafetyNote
+                }
+                ValidationCode::PyrophoricMissingSafetyNote => {
+                    DslIssueCode::PyrophoricMissingSafetyNote
+                }
+                ValidationCode::IncompatibleHazardMissingSafetyNote => {
+                    DslIssueCode::IncompatibleHazardMissingSafetyNote
+                }
+                ValidationCode::ToxicGasMissingSafetyNote => {
+                    DslIssueCode::ToxicGasMissingSafetyNote
                 }
                 ValidationCode::YieldOutOfRange => DslIssueCode::YieldOutOfRange,
                 ValidationCode::MassMmolMwMismatch => DslIssueCode::MassMmolMwMismatch,

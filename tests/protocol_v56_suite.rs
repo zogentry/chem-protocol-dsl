@@ -561,3 +561,125 @@ PURIFICATION_flash-normal|EtOAc/hex-15%|yield-82%|product-white-solid";
     assert_eq!(ir.notes.len(), 1);
     assert!(ir.notes[0].text.starts_with("SAFETY:"));
 }
+
+#[test]
+fn pyrophoric_incompatible_and_toxic_gas_hazards_warn_until_safety_note_added() {
+    // 1a) Extreme pyrophoric (t-BuLi) warns even under N2 until safety note is present.
+    let tbuli_no_note = "\
+REAGENTS:
+PRODUCT = lithiated adduct (120 mg, 75%)
+R1 = aryl bromide (180 mg, 1.0 mmol, 1.00 equiv)
+R2 = t-BuLi (1.7 M in pentane, 1.2 mL, 2.0 mmol, 2.00 equiv)
+solv1 = THF (10 mL)
+
+SETUP_rbf-25ml_(n2)|=TLC;
+REACTION_solv1+R1_temp-78 | R2_dropwise_stir30;
+WORKUP_quench-NH4Cl|extract-EtOAc|dry-Na2SO4|filter|conc;
+PURIFICATION_flash-normal|EtOAc/hex-10%|yield-75%|product-white-solid";
+    let v1 = validate_dsl_with_chemistry(tbuli_no_note).unwrap();
+    assert!(v1.valid);
+    assert!(v1
+        .issues
+        .iter()
+        .any(|i| i.code == DslIssueCode::PyrophoricMissingSafetyNote));
+
+    let tbuli_with_note = tbuli_no_note.replace(
+        "R2_dropwise_stir30;",
+        "R2_dropwise_stir30 | note-\"SAFETY: t-BuLi is pyrophoric — cannula transfer under Ar\";",
+    );
+    let v1_ok = validate_dsl_with_chemistry(&tbuli_with_note).unwrap();
+    assert!(v1_ok.valid && v1_ok.issues.is_empty(), "{:?}", v1_ok.issues);
+
+    // 1b) NaH under N2 does NOT false-positive, while NaH without inert atmosphere DOES warn;
+    //     and NaHCO3 without N2 must NOT false-positive on the 'nah' token!
+    let nah_no_n2 = "\
+REAGENTS:
+PRODUCT = ether (110 mg, 80%)
+R1 = alcohol (100 mg, 1.0 mmol, 1.00 equiv)
+R2 = NaH (48 mg, 1.2 mmol, 1.20 equiv)
+solv1 = DMF (5 mL)
+
+SETUP_rbf-25ml|=TLC;
+REACTION_solv1+R1+R2_temp0_stir60;
+WORKUP_quench-water|extract-EtOAc|conc;
+PURIFICATION_flash-normal|EtOAc/hex-20%|yield-80%|product-oil";
+    let v_nah = validate_dsl_with_chemistry(nah_no_n2).unwrap();
+    assert!(v_nah.valid);
+    assert!(v_nah
+        .issues
+        .iter()
+        .any(|i| i.code == DslIssueCode::PyrophoricMissingSafetyNote));
+
+    let nah_with_n2 = nah_no_n2.replace("SETUP_rbf-25ml|=TLC;", "SETUP_rbf-25ml_(n2)|=TLC;");
+    let v_nah_ok = validate_dsl_with_chemistry(&nah_with_n2).unwrap();
+    assert!(
+        v_nah_ok.valid && v_nah_ok.issues.is_empty(),
+        "{:?}",
+        v_nah_ok.issues
+    );
+
+    let nahco3 = nah_no_n2.replace("R2 = NaH", "R2 = NaHCO3");
+    let v_nahco3 = validate_dsl_with_chemistry(&nahco3).unwrap();
+    assert!(
+        v_nahco3.valid && v_nahco3.issues.is_empty(),
+        "NaHCO3 must not false-trigger pyrophoric check: {:?}",
+        v_nahco3.issues
+    );
+
+    // 2) Incompatible hazard: NaN3 + DCM warns until safety note added.
+    let azide_dcm = "\
+REAGENTS:
+PRODUCT = alkyl azide (100 mg, 85%)
+R1 = alkyl bromide (150 mg, 1.0 mmol, 1.00 equiv)
+R2 = NaN3 (98 mg, 1.5 mmol, 1.50 equiv)
+solv1 = DCM (10 mL)
+
+SETUP_rbf-25ml|=TLC;
+REACTION_solv1+R1+R2_roomtemp_stir4hr;
+WORKUP_wash-water|dry-Na2SO4|filter|conc;
+PURIFICATION_flash-normal|EtOAc/hex-10%|yield-85%|product-oil";
+    let v_az = validate_dsl_with_chemistry(azide_dcm).unwrap();
+    assert!(v_az.valid);
+    assert!(v_az
+        .issues
+        .iter()
+        .any(|i| i.code == DslIssueCode::IncompatibleHazardMissingSafetyNote));
+
+    let azide_dcm_ok = azide_dcm.replace(
+        "REACTION_solv1+R1+R2_roomtemp_stir4hr;",
+        "REACTION_solv1+R1+R2_roomtemp_stir4hr | note-\"SAFETY: NaN3 with DCM can form explosive diazidomethane — avoid concentration\";",
+    );
+    assert!(validate_dsl_with_chemistry(&azide_dcm_ok)
+        .unwrap()
+        .issues
+        .is_empty());
+
+    // 3) Toxic gas evolution: NaCN + HCl warns until safety note added.
+    let cyanide_acid = "\
+REAGENTS:
+PRODUCT = nitrile (90 mg, 78%)
+R1 = ketone (120 mg, 1.0 mmol, 1.00 equiv)
+R2 = NaCN (74 mg, 1.5 mmol, 1.50 equiv)
+R3 = HCl (1.5 mmol, 1.50 equiv)
+solv1 = EtOH (10 mL)
+
+SETUP_rbf-25ml|=TLC;
+REACTION_solv1+R1+R2+R3_roomtemp_stir2hr;
+WORKUP_extract-EtOAc|wash-brine|conc;
+PURIFICATION_flash-normal|EtOAc/hex-15%|yield-78%|product-white-solid";
+    let v_cn = validate_dsl_with_chemistry(cyanide_acid).unwrap();
+    assert!(v_cn.valid);
+    assert!(v_cn
+        .issues
+        .iter()
+        .any(|i| i.code == DslIssueCode::ToxicGasMissingSafetyNote));
+
+    let cyanide_ok = cyanide_acid.replace(
+        "REACTION_solv1+R1+R2+R3_roomtemp_stir2hr;",
+        "REACTION_solv1+R1+R2+R3_roomtemp_stir2hr | note-\"SAFETY: HCN toxic gas hazard — perform in vented fume hood\";",
+    );
+    assert!(validate_dsl_with_chemistry(&cyanide_ok)
+        .unwrap()
+        .issues
+        .is_empty());
+}
