@@ -13,45 +13,75 @@ use crate::ir::{
 #[must_use]
 pub fn render_si_prose(ir: &ProtocolIr) -> String {
     let mut sentences: Vec<String> = Vec::new();
+    let indexed_note_steps: std::collections::HashSet<usize> =
+        ir.notes.iter().map(|n| n.step_index).collect();
 
     // 1. Setup / vessel / reagent charging sentence
     let setup_sentence = build_setup_sentence(ir);
     if !setup_sentence.is_empty() {
         sentences.push(setup_sentence);
     }
+    for (idx, step) in ir.steps.iter().enumerate() {
+        if step.section == ProtocolSection::Setup
+            && step.op == StepOp::Note
+            && indexed_note_steps.contains(&idx)
+        {
+            if let Some(text) = step.details.as_deref() {
+                let formatted = format_note_sentence(text);
+                if !formatted.is_empty() {
+                    sentences.push(formatted);
+                }
+            }
+        }
+    }
 
     // 2. Reaction steps (or fallback to top-level conditions)
-    let rxn_steps: Vec<&StepSpec> = ir
+    let rxn_steps: Vec<(usize, &StepSpec)> = ir
         .steps
         .iter()
-        .filter(|s| s.section == ProtocolSection::Reaction)
+        .enumerate()
+        .filter(|(_, s)| s.section == ProtocolSection::Reaction)
         .collect();
     if rxn_steps.is_empty() {
         if let Some(fallback) = build_conditions_reaction_sentence(ir) {
             sentences.push(fallback);
         }
     } else {
-        sentences.extend(build_reaction_sentences(ir, &rxn_steps));
+        sentences.extend(build_reaction_sentences(
+            ir,
+            &rxn_steps,
+            &indexed_note_steps,
+        ));
     }
 
-    // 3. Workup sentence
-    let workup_steps: Vec<&StepSpec> = ir
+    // 3. Workup sentences (flushing around explicit user notes)
+    let workup_steps: Vec<(usize, &StepSpec)> = ir
         .steps
         .iter()
-        .filter(|s| s.section == ProtocolSection::Workup)
+        .enumerate()
+        .filter(|(_, s)| s.section == ProtocolSection::Workup)
         .collect();
-    if let Some(workup) = build_workup_sentence(&workup_steps) {
-        sentences.push(workup);
-    }
+    sentences.extend(build_workup_sentences(&workup_steps, &indexed_note_steps));
 
     // 4. Purification & isolated yield sentence
-    let purif_steps: Vec<&StepSpec> = ir
+    let purif_steps: Vec<(usize, &StepSpec)> = ir
         .steps
         .iter()
-        .filter(|s| s.section == ProtocolSection::Purification)
+        .enumerate()
+        .filter(|(_, s)| s.section == ProtocolSection::Purification)
         .collect();
     if let Some(outcome) = build_purification_outcome_sentence(ir, &purif_steps) {
         sentences.push(outcome);
+    }
+    for (idx, step) in &purif_steps {
+        if step.op == StepOp::Note && indexed_note_steps.contains(idx) {
+            if let Some(text) = step.details.as_deref() {
+                let formatted = format_note_sentence(text);
+                if !formatted.is_empty() {
+                    sentences.push(formatted);
+                }
+            }
+        }
     }
 
     let title = ir.title.trim();
@@ -84,11 +114,20 @@ fn build_setup_sentence(ir: &ProtocolIr) -> String {
     let charged: Vec<String> = ir
         .reagents
         .iter()
-        .filter(|r| !matches!(r.role, ReactionRole::Solvent | ReactionRole::Product))
+        .filter(|r| {
+            !matches!(
+                r.role,
+                ReactionRole::Solvent | ReactionRole::Intermediate | ReactionRole::Product
+            )
+        })
         .map(format_reagent_acs)
         .collect();
 
-    let solvent_phrase = build_solvent_phrase(ir);
+    let solvent_phrase = if ir.conditions.neat {
+        None
+    } else {
+        build_solvent_phrase(ir)
+    };
 
     if charged.is_empty() {
         if let Some(sol) = solvent_phrase {
@@ -100,7 +139,9 @@ fn build_setup_sentence(ir: &ProtocolIr) -> String {
     let reagent_list = join_oxford(&charged);
     let mut sentence =
         format!("{article} {vessel_norm}{atm_phrase} was charged with {reagent_list}");
-    if let Some(sol) = solvent_phrase {
+    if ir.conditions.neat {
+        sentence.push_str(" (neat)");
+    } else if let Some(sol) = solvent_phrase {
         sentence.push_str(" in ");
         sentence.push_str(&sol);
     }
@@ -170,15 +211,28 @@ fn build_conditions_reaction_sentence(ir: &ProtocolIr) -> Option<String> {
     Some(s)
 }
 
-fn build_reaction_sentences(ir: &ProtocolIr, steps: &[&StepSpec]) -> Vec<String> {
+fn build_reaction_sentences(
+    ir: &ProtocolIr,
+    steps: &[(usize, &StepSpec)],
+    indexed_note_steps: &std::collections::HashSet<usize>,
+) -> Vec<String> {
     let mut out = Vec::new();
-    for (idx, step) in steps.iter().enumerate() {
+    for (idx, (step_idx, step)) in steps.iter().enumerate() {
         let temp = step.temperature_c;
         let dur = step.duration_min;
         let detail = step.details.as_deref().map(str::trim).unwrap_or("");
         let lower = detail.to_ascii_lowercase();
 
         let sentence = match step.op {
+            StepOp::Note
+                if indexed_note_steps.contains(step_idx) || detail.starts_with("note-") =>
+            {
+                let formatted = format_note_sentence(detail);
+                if formatted.is_empty() {
+                    continue;
+                }
+                formatted
+            }
             StepOp::Charge => {
                 let what = expand_bench_shorthand(detail);
                 let mut s = if what.is_empty() {
@@ -265,18 +319,53 @@ fn build_reaction_sentences(ir: &ProtocolIr, steps: &[&StepSpec]) -> Vec<String>
     out
 }
 
-fn build_workup_sentence(steps: &[&StepSpec]) -> Option<String> {
+fn flush_workup_clauses(
+    lead_cool: &mut Option<String>,
+    clauses: &mut Vec<String>,
+    out: &mut Vec<String>,
+) {
+    if clauses.is_empty() {
+        if let Some(lead) = lead_cool.take() {
+            let trimmed = lead.trim_end_matches(", ");
+            out.push(format!("{trimmed}, the mixture was worked up."));
+        }
+        return;
+    }
+    let body = join_oxford(clauses);
+    clauses.clear();
+    if let Some(lead) = lead_cool.take() {
+        out.push(format!("{lead}the reaction mixture was {body}."));
+    } else {
+        out.push(format!("The reaction mixture was {body}."));
+    }
+}
+
+fn build_workup_sentences(
+    steps: &[(usize, &StepSpec)],
+    indexed_note_steps: &std::collections::HashSet<usize>,
+) -> Vec<String> {
     if steps.is_empty() {
-        return None;
+        return Vec::new();
     }
 
+    let mut out: Vec<String> = Vec::new();
     let mut lead_cool: Option<String> = None;
     let mut clauses: Vec<String> = Vec::new();
 
-    for (idx, step) in steps.iter().enumerate() {
+    for (idx, (step_idx, step)) in steps.iter().enumerate() {
         let detail = step.details.as_deref().map(str::trim).unwrap_or("");
         let lower = detail.to_ascii_lowercase();
-        if idx == 0 && step.op == StepOp::Cool {
+        if step.op == StepOp::Note
+            && (indexed_note_steps.contains(step_idx) || detail.starts_with("note-"))
+        {
+            flush_workup_clauses(&mut lead_cool, &mut clauses, &mut out);
+            let formatted = format_note_sentence(detail);
+            if !formatted.is_empty() {
+                out.push(formatted);
+            }
+            continue;
+        }
+        if idx == 0 && step.op == StepOp::Cool && clauses.is_empty() {
             let target = match step.temperature_c {
                 Some(t) if (20.0..=26.0).contains(&t) => "room temperature".to_string(),
                 Some(t) => format_temp_acs(t),
@@ -322,32 +411,24 @@ fn build_workup_sentence(steps: &[&StepSpec]) -> Option<String> {
         }
     }
 
-    if clauses.is_empty() {
-        return lead_cool.map(|c| {
-            let trimmed = c.trim_end_matches(", ");
-            format!("{trimmed}, the mixture was worked up.")
-        });
-    }
-
-    let body = join_oxford(&clauses);
-    if let Some(lead) = lead_cool {
-        Some(format!("{lead}the reaction mixture was {body}."))
-    } else {
-        Some(format!("The reaction mixture was {body}."))
-    }
+    flush_workup_clauses(&mut lead_cool, &mut clauses, &mut out);
+    out
 }
 
-fn build_purification_outcome_sentence(ir: &ProtocolIr, steps: &[&StepSpec]) -> Option<String> {
+fn build_purification_outcome_sentence(
+    ir: &ProtocolIr,
+    steps: &[(usize, &StepSpec)],
+) -> Option<String> {
     let purif_detail = steps
         .iter()
-        .find(|s| s.op == StepOp::Purify)
-        .and_then(|s| s.details.as_deref())
+        .find(|(_, s)| s.op == StepOp::Purify)
+        .and_then(|(_, s)| s.details.as_deref())
         .map(str::trim)
         .unwrap_or("");
     let isolate_detail = steps
         .iter()
-        .find(|s| s.op == StepOp::Isolate)
-        .and_then(|s| s.details.as_deref())
+        .find(|(_, s)| s.op == StepOp::Isolate)
+        .and_then(|(_, s)| s.details.as_deref())
         .map(str::trim)
         .unwrap_or("");
 
@@ -363,7 +444,8 @@ fn build_purification_outcome_sentence(ir: &ProtocolIr, steps: &[&StepSpec]) -> 
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "the title compound".to_string());
 
-    let appearance = extract_appearance(isolate_detail);
+    let appearance = extract_appearance(isolate_detail)
+        .filter(|app| !app.eq_ignore_ascii_case(product_name.trim()));
 
     let mut yield_parts = Vec::new();
     if let Some(y) = &ir.isolated_yield {
@@ -395,6 +477,32 @@ fn build_purification_outcome_sentence(ir: &ProtocolIr, steps: &[&StepSpec]) -> 
     }
 }
 
+fn format_note_sentence(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix("note-").unwrap_or(trimmed).trim();
+    let clean = if stripped.len() >= 2 && stripped.starts_with('"') && stripped.ends_with('"') {
+        stripped[1..stripped.len() - 1]
+            .replace("\\\"", "\"")
+            .trim()
+            .to_string()
+    } else {
+        stripped.to_string()
+    };
+    if clean.is_empty() {
+        return String::new();
+    }
+    let body = if clean.to_ascii_lowercase().starts_with("note:") {
+        clean
+    } else {
+        format!("Note: {clean}")
+    };
+    if body.ends_with(['.', '!', '?']) {
+        body
+    } else {
+        format!("{body}.")
+    }
+}
+
 fn format_reagent_acs(r: &ReagentSpec) -> String {
     let mut parts = Vec::new();
     if let Some(mg) = r.mass_mg {
@@ -410,6 +518,9 @@ fn format_reagent_acs(r: &ReagentSpec) -> String {
     }
     if let Some(eq) = r.equivalents {
         parts.push(format!("{} equiv", format_compact(eq)));
+    }
+    if let Some(mp) = r.mol_pct {
+        parts.push(format!("{} mol%", format_compact(mp)));
     }
     let display_name = expand_reagent_name(&r.name);
     if parts.is_empty() {

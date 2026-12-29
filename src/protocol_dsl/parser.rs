@@ -7,8 +7,8 @@ use super::phrases::{
     lookup_atmosphere, lookup_vessel_phrase,
 };
 use crate::ir::{
-    Atmosphere, ConditionSpec, ProtocolIr, ProtocolSection, ReactionRole, ReagentSpec, StepOp,
-    StepSpec, YieldSpec, SCHEMA_VERSION,
+    Atmosphere, ConditionSpec, ProtocolIr, ProtocolNote, ProtocolSection, ReactionRole,
+    ReagentSpec, StepOp, StepSpec, YieldSpec, SCHEMA_VERSION,
 };
 use crate::units::{
     format_compact_f64, Equivalence, MassMg, MolarityM, MolesMmol, Percent, Pressure, PressureUnit,
@@ -16,6 +16,10 @@ use crate::units::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 
 /// Preserves a raw DSL numeric/unit token alongside its typed physical value (when valid).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,9 +79,13 @@ pub struct ParsedReagentEntry {
     pub equiv: Option<ParsedValue<Equivalence>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concentration: Option<ParsedValue<MolarityM>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mol_pct: Option<ParsedValue<Percent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yield_pct: Option<ParsedValue<Percent>>,
 }
 
-/// Section discriminator for ordered multi-step Protocol DSL v5.5 lines.
+/// Section discriminator for ordered multi-step Protocol DSL lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DslStepKind {
@@ -85,6 +93,14 @@ pub enum DslStepKind {
     Reaction,
     Workup,
     Purification,
+    Notes,
+}
+
+/// Complete single-parsed standalone `NOTES_...;` line.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ParsedNotesStep {
+    pub has_semicolon: bool,
+    pub notes: Vec<String>,
 }
 
 /// Single-parsed typed tokens for a [`DslStep`].
@@ -95,6 +111,7 @@ pub enum DslStepTokens {
     Reaction(ParsedReactionStep),
     Workup(ParsedWorkupStep),
     Purification(ParsedPurificationStep),
+    Notes(ParsedNotesStep),
 }
 
 /// One ordered DSL section line (supports multi-step / telescoped protocols).
@@ -105,10 +122,12 @@ pub struct DslStep {
     pub tokens: DslStepTokens,
 }
 
-/// Complete parsed Protocol DSL v5.5 document.
+/// Complete parsed Protocol DSL v5.5/v5.6 document.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ParsedDsl {
     pub reagents: BTreeMap<String, ParsedReagentEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub intermediates: BTreeMap<String, ParsedReagentEntry>,
     pub product: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product_amount: Option<ParsedValue<MassMg>>,
@@ -470,6 +489,10 @@ pub enum SetupToken {
     VacFill { gas: SetupAtmosphere, cycles: u32 },
     Azeotrope(String),
     Pressure(SetupPressure),
+    Neat,
+    Anode(String),
+    Cathode(String),
+    Note(String),
     Raw(String),
 }
 
@@ -500,6 +523,14 @@ pub struct SetupInfo {
     pub monitor: Option<MonitorMethod>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure: Option<SetupPressure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cathode: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub neat: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub extras: Vec<String>,
 }
 
@@ -759,12 +790,74 @@ impl SonicateSpec {
     }
 }
 
+/// Typed electrolysis operating mode (`electrolysis-10mA`, `electrolysis-2.5V`, etc.).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElectrolysisMode {
+    ConstantCurrentMa(f64),
+    ConstantCurrentA(f64),
+    ConstantPotentialV(f64),
+    ConstantPotentialMv(f64),
+}
+
+impl ElectrolysisMode {
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(num) = lower.strip_suffix("ma") {
+            if is_digits_or_decimal(num) {
+                let v = num.parse::<f64>().ok()?;
+                return (v.is_finite() && v > 0.0).then_some(Self::ConstantCurrentMa(v));
+            }
+        }
+        if let Some(num) = lower.strip_suffix("mv") {
+            if is_digits_or_decimal(num) {
+                let v = num.parse::<f64>().ok()?;
+                return (v.is_finite() && v > 0.0).then_some(Self::ConstantPotentialMv(v));
+            }
+        }
+        if let Some(num) = lower.strip_suffix('a') {
+            if is_digits_or_decimal(num) {
+                let v = num.parse::<f64>().ok()?;
+                return (v.is_finite() && v > 0.0).then_some(Self::ConstantCurrentA(v));
+            }
+        }
+        if let Some(num) = lower.strip_suffix('v') {
+            if is_digits_or_decimal(num) {
+                let v = num.parse::<f64>().ok()?;
+                return (v.is_finite() && v > 0.0).then_some(Self::ConstantPotentialV(v));
+            }
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn format_prose(&self) -> String {
+        match self {
+            Self::ConstantCurrentMa(v) => {
+                format!("a constant current of {} mA", format_compact_f64(*v))
+            }
+            Self::ConstantCurrentA(v) => {
+                format!("a constant current of {} A", format_compact_f64(*v))
+            }
+            Self::ConstantPotentialV(v) => {
+                format!("a constant potential of {} V", format_compact_f64(*v))
+            }
+            Self::ConstantPotentialMv(v) => {
+                format!("a constant potential of {} mV", format_compact_f64(*v))
+            }
+        }
+    }
+}
+
 /// Typed modifier segment attached after `_` in a `REACTION_` token.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReactionModifier {
     Solution,
     Suspension,
+    Neat,
     Temp(ReactionTemp),
     TempChange {
         is_cool: bool,
@@ -783,7 +876,7 @@ impl ReactionModifier {
     #[must_use]
     pub fn is_valid_inline(&self) -> bool {
         match self {
-            Self::Solution | Self::Suspension | Self::Duration(_) => true,
+            Self::Solution | Self::Suspension | Self::Neat | Self::Duration(_) => true,
             Self::Delivery(d) => !matches!(
                 d,
                 ReactionDelivery::Dropwise {
@@ -809,7 +902,7 @@ impl ReactionModifier {
     #[must_use]
     pub fn is_valid_temp_or_duration(&self) -> bool {
         match self {
-            Self::Temp(_) | Self::Duration(_) | Self::Sonicate(_) | Self::Until(_) => {
+            Self::Neat | Self::Temp(_) | Self::Duration(_) | Self::Sonicate(_) | Self::Until(_) => {
                 self.is_valid_inline()
             }
             _ => false,
@@ -821,6 +914,23 @@ impl ReactionModifier {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReactionToken {
+    Note {
+        raw: String,
+        text: String,
+    },
+    Neat {
+        raw: String,
+        modifiers: Vec<ReactionModifier>,
+    },
+    Electrochem {
+        raw: String,
+        mode: Option<ElectrolysisMode>,
+        charge_f: Option<f64>,
+        temp: Option<ReactionTemp>,
+        duration: Option<DurationSpec>,
+        until: Option<String>,
+        valid: bool,
+    },
     PurgeGas {
         raw: String,
         gas: SetupAtmosphere,
@@ -888,6 +998,12 @@ pub enum ReactionToken {
     ReagentRef {
         raw: String,
         reagent_ref: String,
+        anhydrous: bool,
+        modifiers: Vec<ReactionModifier>,
+    },
+    IntermediateRef {
+        raw: String,
+        intermediate_ref: String,
         anhydrous: bool,
         modifiers: Vec<ReactionModifier>,
     },
@@ -1023,6 +1139,7 @@ pub enum WorkupOp {
         target: String,
         duration: Option<DurationSpec>,
     },
+    Note(String),
     Raw(String),
 }
 
@@ -1092,7 +1209,9 @@ pub enum PurificationToken {
         loading: PurificationLoading,
     },
     Eluent(String),
+    Yield(ParsedValue<Percent>),
     ProductAppearance(String),
+    Note(String),
     Raw(String),
 }
 
@@ -1113,10 +1232,14 @@ pub struct PurificationInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eluent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yield_pct: Option<ParsedValue<Percent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
-/// Typed duration specifier parsed from `overnight` or `stir<num>(min|hr|day|days)`.
+/// Typed duration specifier parsed from `overnight` or `stir<num>(min|hr|h|day|days)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DurationSpec {
     Overnight,
@@ -1180,7 +1303,7 @@ fn format_number_with_unit(v: f64, unit: &str) -> String {
     format!("{clean} {unit}")
 }
 
-/// Parse a duration segment (`overnight`, `stir30`, `stir24hr`, `stir3days`, `stir1day`, `stir1.5hr`).
+/// Parse a duration segment (`overnight`, `stir30`, `stir24hr`, `stir14h`, `stir3days`, `stir1day`, `stir1.5hr`).
 #[must_use]
 pub fn parse_duration_spec(seg: &str) -> Option<DurationSpec> {
     let trimmed = seg.trim();
@@ -1188,17 +1311,19 @@ pub fn parse_duration_spec(seg: &str) -> Option<DurationSpec> {
         return Some(DurationSpec::Overnight);
     }
     let rest = trimmed.strip_prefix("stir")?;
-    if let Some(h) = rest.strip_suffix("hr") {
+    parse_numeric_duration_tail(rest)
+}
+
+fn parse_numeric_duration_tail(rest: &str) -> Option<DurationSpec> {
+    if let Some(h) = rest.strip_suffix("hr").or_else(|| rest.strip_suffix('h')) {
         let val = h.parse::<f64>().ok()?;
         return (val.is_finite() && val >= 0.0 && is_digits_or_decimal(h))
             .then_some(DurationSpec::Hours(val));
     }
-    if let Some(d) = rest.strip_suffix("days") {
-        let val = d.parse::<f64>().ok()?;
-        return (val.is_finite() && val >= 0.0 && is_digits_or_decimal(d))
-            .then_some(DurationSpec::Days(val));
-    }
-    if let Some(d) = rest.strip_suffix("day") {
+    if let Some(d) = rest
+        .strip_suffix("days")
+        .or_else(|| rest.strip_suffix("day"))
+    {
         let val = d.parse::<f64>().ok()?;
         return (val.is_finite() && val >= 0.0 && is_digits_or_decimal(d))
             .then_some(DurationSpec::Days(val));
@@ -1208,7 +1333,101 @@ pub fn parse_duration_spec(seg: &str) -> Option<DurationSpec> {
         return None;
     }
     let val = m.parse::<f64>().ok()?;
-    val.is_finite().then_some(DurationSpec::Minutes(val))
+    (val.is_finite() && val >= 0.0).then_some(DurationSpec::Minutes(val))
+}
+
+/// Parse either a `stir...`/`overnight` duration OR a bare duration (`12hr`, `12h`, `30min`, `2days`, `720`).
+pub(super) fn parse_bare_or_stir_duration(seg: &str) -> Option<DurationSpec> {
+    parse_duration_spec(seg).or_else(|| parse_numeric_duration_tail(seg.trim()))
+}
+
+/// Split `input` on `delim` only when outside double-quoted segments (`"..."`).
+pub(super) fn split_outside_quotes(input: &str, delim: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if ch == delim && !in_quotes {
+            out.push(&input[start..idx]);
+            start = idx + ch.len_utf8();
+        }
+    }
+    out.push(&input[start..]);
+    out
+}
+
+/// Parse an inline `note-"..."` or `note-<word>` token into clean note text.
+pub(super) fn parse_note_token(tok: &str) -> Option<String> {
+    let trimmed = tok.trim();
+    let rest = trimmed.strip_prefix("note-")?;
+    if rest.is_empty() {
+        return None;
+    }
+    if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
+        let inner = rest[1..rest.len() - 1]
+            .replace("\\\"", "\"")
+            .trim()
+            .to_owned();
+        return (!inner.is_empty()).then_some(inner);
+    }
+    if rest
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ',' | '%' | '/' | ':'))
+    {
+        let clean = rest.replace('-', " ").trim().to_owned();
+        return (!clean.is_empty()).then_some(clean);
+    }
+    None
+}
+
+fn parse_notes_step(line: &str) -> ParsedNotesStep {
+    let trimmed = line.trim();
+    let (body, has_semicolon) = match trimmed
+        .strip_prefix("NOTES_")
+        .and_then(|s| s.strip_suffix(';'))
+    {
+        Some(b) => (b, true),
+        None => (trimmed.strip_prefix("NOTES_").unwrap_or(trimmed), false),
+    };
+    let notes = split_outside_quotes(body, '|')
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|part| {
+            if let Some(n) = parse_note_token(part) {
+                return Some(n);
+            }
+            if part.len() >= 2 && part.starts_with('"') && part.ends_with('"') {
+                let inner = part[1..part.len() - 1]
+                    .replace("\\\"", "\"")
+                    .trim()
+                    .to_owned();
+                return (!inner.is_empty()).then_some(inner);
+            }
+            if part.contains(char::is_whitespace) {
+                Some(part.to_owned())
+            } else {
+                Some(part.replace('-', " "))
+            }
+        })
+        .collect();
+    ParsedNotesStep {
+        has_semicolon,
+        notes,
+    }
 }
 
 /// Parsed bracketed stock solution token `[reagent-solvent(-conc)]`,
@@ -1280,7 +1499,7 @@ pub(super) struct ParsedDslWithDiagnostics {
     pub reagent_rows: Vec<ReagentHeaderRow>,
 }
 
-/// Returns `true` if `text` looks like a Protocol DSL v5.5 document.
+/// Returns `true` if `text` looks like a Protocol DSL v5.5/v5.6 document.
 #[must_use]
 pub fn is_compact_dsl(text: &str) -> bool {
     text.lines().any(|line| {
@@ -1290,6 +1509,7 @@ pub fn is_compact_dsl(text: &str) -> bool {
             || t.starts_with("REACTION_")
             || t.starts_with("WORKUP_")
             || t.starts_with("PURIFICATION_")
+            || t.starts_with("NOTES_")
     })
 }
 
@@ -1368,6 +1588,12 @@ fn parse_amounts_from_header_inner(amounts_str: &str) -> (ParsedReagentEntry, Ve
                 push_prev_if_non_positive(&entry.equiv, Equivalence::get, &mut non_positive);
                 entry.equiv = Some(ParsedValue::new(part, Equivalence::new(signed_val).ok()));
             }
+            "mol%" => {
+                if signed_val <= 0.0 {
+                    non_positive.push(part.to_owned());
+                }
+                entry.mol_pct = Some(ParsedValue::new(part, Percent::new(signed_val).ok()));
+            }
             "m" => {
                 let signed_num = if is_neg {
                     format!("-{num}")
@@ -1403,6 +1629,9 @@ fn parse_amounts_from_header_inner(amounts_str: &str) -> (ParsedReagentEntry, Ve
             continue;
         }
         let is_pct = unit == "%" || unit.starts_with("% ");
+        if unit == "%" {
+            entry.yield_pct = Some(ParsedValue::new(part, Percent::new(signed_val).ok()));
+        }
         if (is_pct && signed_val < 0.0) || (!is_pct && signed_val <= 0.0) {
             non_positive.push(part.to_owned());
         }
@@ -1422,7 +1651,7 @@ fn push_prev_if_non_positive<T: Copy>(
     }
 }
 
-/// Parse a Protocol DSL v5.5 string into a structured [`ParsedDsl`].
+/// Parse a Protocol DSL v5.5/v5.6 string into a structured [`ParsedDsl`].
 #[must_use]
 pub fn parse_dsl(dsl: &str) -> ParsedDsl {
     parse_dsl_with_diagnostics(dsl).dsl
@@ -1448,6 +1677,12 @@ pub(super) fn parse_dsl_with_diagnostics(dsl: &str) -> ParsedDslWithDiagnostics 
         }
         if line.starts_with("NOTES_") {
             in_reagents = false;
+            let parsed_notes = parse_notes_step(line);
+            out.dsl.steps.push(DslStep {
+                kind: DslStepKind::Notes,
+                content: line.to_owned(),
+                tokens: DslStepTokens::Notes(parsed_notes),
+            });
             continue;
         }
         if line.starts_with("SETUP_") {
@@ -1512,6 +1747,21 @@ pub(super) fn parse_dsl_with_diagnostics(dsl: &str) -> ParsedDslWithDiagnostics 
                             product_yield: prod_yield,
                             extra_non_positive: extra_np,
                         });
+                    } else if is_intermediate_key(key) {
+                        let (mut entry, extra_np) = amounts_opt
+                            .map(parse_amounts_from_header_inner)
+                            .unwrap_or_default();
+                        entry.name = name.to_owned();
+                        out.reagent_rows.push(ReagentHeaderRow {
+                            key: key.to_owned(),
+                            raw_line: line.to_owned(),
+                            is_product: false,
+                            entry: Some(entry.clone()),
+                            product_amount: None,
+                            product_yield: None,
+                            extra_non_positive: extra_np,
+                        });
+                        out.dsl.intermediates.insert(key.to_owned(), entry);
                     } else {
                         let (mut entry, extra_np) = amounts_opt
                             .map(parse_amounts_from_header_inner)
@@ -1555,8 +1805,42 @@ pub(super) fn parse_setup_step(line: &str) -> ParsedSetupStep {
     parse_setup_body(rest, true)
 }
 
+fn rsplit_once_outside_quotes<'a>(input: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut last_match: Option<usize> = None;
+    let bytes = input.as_bytes();
+    let nbytes = needle.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && in_quotes {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_quotes = !in_quotes;
+            i += 1;
+            continue;
+        }
+        if !in_quotes && input[i..].starts_with(needle) {
+            last_match = Some(i);
+            i += nbytes.len();
+            continue;
+        }
+        i += 1;
+    }
+    last_match.map(|idx| (&input[..idx], &input[idx + nbytes.len()..]))
+}
+
 fn parse_setup_body(rest: &str, has_semicolon: bool) -> ParsedSetupStep {
-    let (body, monitor_raw) = match rest.rsplit_once("|=") {
+    let (body, monitor_raw) = match rsplit_once_outside_quotes(rest, "|=") {
         Some((b, m)) => (b, Some(m.trim())),
         None => (rest, None),
     };
@@ -1580,8 +1864,8 @@ fn parse_setup_body(rest: &str, has_semicolon: bool) -> ParsedSetupStep {
     };
 
     let mut tokens = Vec::new();
-    let parts: Vec<&str> = body
-        .split('|')
+    let parts: Vec<&str> = split_outside_quotes(body, '|')
+        .into_iter()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
@@ -1591,7 +1875,7 @@ fn parse_setup_body(rest: &str, has_semicolon: bool) -> ParsedSetupStep {
         if idx == 0 {
             match &parsed_tok {
                 SetupToken::Vessel(v) => apply_vessel_spec_to_setup(v, &mut setup),
-                _ => {
+                SetupToken::Raw(_) => {
                     // Leniently extract vessel/size/atmosphere even for custom glassware
                     if let Some(lenient_vessel) = parse_vessel_lenient(tok) {
                         apply_vessel_spec_to_setup(&lenient_vessel, &mut setup);
@@ -1599,6 +1883,7 @@ fn parse_setup_body(rest: &str, has_semicolon: bool) -> ParsedSetupStep {
                         apply_setup_token(&parsed_tok, &mut setup);
                     }
                 }
+                _ => apply_setup_token(&parsed_tok, &mut setup),
             }
         } else {
             apply_setup_token(&parsed_tok, &mut setup);
@@ -1615,7 +1900,30 @@ fn parse_setup_body(rest: &str, has_semicolon: bool) -> ParsedSetupStep {
     }
 }
 
+fn is_valid_electrode_material(mat: &str) -> bool {
+    !mat.is_empty()
+        && mat
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+}
+
 fn parse_setup_token(tok: &str) -> SetupToken {
+    if let Some(note) = parse_note_token(tok) {
+        return SetupToken::Note(note);
+    }
+    if tok.eq_ignore_ascii_case("neat") {
+        return SetupToken::Neat;
+    }
+    if let Some(mat) = tok.strip_prefix("anode-") {
+        if is_valid_electrode_material(mat) {
+            return SetupToken::Anode(mat.to_owned());
+        }
+    }
+    if let Some(mat) = tok.strip_prefix("cathode-") {
+        if is_valid_electrode_material(mat) {
+            return SetupToken::Cathode(mat.to_owned());
+        }
+    }
     if let Some(eq) = SetupEquipment::parse_exact(tok) {
         return SetupToken::Equipment(eq);
     }
@@ -1786,6 +2094,8 @@ fn parse_vessel_common(raw: &str, strict: bool) -> Option<VesselSpec> {
             | "microcentrifuge"
             | "NMRtube"
             | "nmr-tube"
+            | "undivided-cell"
+            | "divided-cell"
     );
 
     if strict && !is_known_vessel {
@@ -1841,6 +2151,18 @@ fn apply_setup_token(tok: &SetupToken, setup: &mut SetupInfo) {
             if setup.vessel == "vessel" {
                 apply_vessel_spec_to_setup(v, setup);
             }
+        }
+        SetupToken::Neat => {
+            setup.neat = true;
+        }
+        SetupToken::Anode(mat) => {
+            setup.anode = Some(mat.clone());
+        }
+        SetupToken::Cathode(mat) => {
+            setup.cathode = Some(mat.clone());
+        }
+        SetupToken::Note(text) => {
+            setup.notes.push(text.clone());
         }
         SetupToken::Equipment(eq) => match eq {
             SetupEquipment::Septum | SetupEquipment::RubberSeptum => {
@@ -1961,7 +2283,8 @@ pub fn parse_reaction_steps(line: &str) -> Vec<String> {
         .strip_prefix("REACTION_")
         .unwrap_or(line.trim())
         .trim_end_matches(';');
-    body.split('|')
+    split_outside_quotes(body, '|')
+        .into_iter()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('='))
         .map(str::to_owned)
@@ -1979,8 +2302,8 @@ pub(super) fn parse_reaction_step(line: &str) -> ParsedReactionStep {
     };
 
     let body = strip_inline_monitoring(raw_body);
-    let phase_strs: Vec<&str> = body
-        .split('|')
+    let phase_strs: Vec<&str> = split_outside_quotes(&body, '|')
+        .into_iter()
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .collect();
@@ -1989,8 +2312,8 @@ pub(super) fn parse_reaction_step(line: &str) -> ParsedReactionStep {
     let phases = phase_strs
         .into_iter()
         .map(|phase_str| {
-            let tokens = phase_str
-                .split('+')
+            let tokens = split_outside_quotes(phase_str, '+')
+                .into_iter()
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .map(parse_reaction_token)
@@ -2031,7 +2354,66 @@ fn is_allowed_reaction_char(c: char) -> bool {
         )
 }
 
+fn parse_charge_faradays(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    let num = trimmed
+        .strip_suffix('F')
+        .or_else(|| trimmed.strip_suffix('f'))?;
+    if !is_digits_or_decimal(num) {
+        return None;
+    }
+    let val = num.parse::<f64>().ok()?;
+    (val.is_finite() && val > 0.0).then_some(val)
+}
+
+fn parse_electrochem_segments<'a>(
+    segs: impl Iterator<Item = &'a str>,
+    charge_f: &mut Option<f64>,
+    temp: &mut Option<ReactionTemp>,
+    duration: &mut Option<DurationSpec>,
+    until: &mut Option<String>,
+    valid: &mut bool,
+) {
+    for p in segs {
+        if p.is_empty() {
+            continue;
+        }
+        if let Some(c_raw) = p.strip_prefix("charge-") {
+            if let Some(f) = parse_charge_faradays(c_raw) {
+                *charge_f = Some(f);
+            } else {
+                *valid = false;
+            }
+        } else if let Some(ep) = parse_until_endpoint(p) {
+            *until = Some(ep);
+        } else if let Some(dur) = parse_bare_or_stir_duration(p) {
+            if duration.is_none() {
+                *duration = Some(dur);
+            }
+        } else if let Some(t_rest) = p.strip_prefix("temp").or_else(|| p.strip_prefix("TEMP")) {
+            if let Some(t) = ReactionTemp::parse_target(t_rest) {
+                *temp = Some(t);
+            } else {
+                *valid = false;
+            }
+        } else if matches!(p.to_ascii_lowercase().as_str(), "roomtemp" | "rt") {
+            *temp = Some(ReactionTemp::RoomTemp);
+        } else if is_duration_modifier(p) {
+            // sonicate / until
+        } else {
+            *valid = false;
+        }
+    }
+}
+
 fn parse_reaction_token(raw_tok: &str) -> ReactionToken {
+    if let Some(text) = parse_note_token(raw_tok) {
+        return ReactionToken::Note {
+            raw: raw_tok.trim().to_owned(),
+            text,
+        };
+    }
+
     let tok: String = if raw_tok.contains('"') {
         raw_tok.to_owned()
     } else {
@@ -2086,6 +2468,59 @@ fn parse_reaction_token(raw_tok: &str) -> ReactionToken {
         return ReactionToken::Filter {
             raw: tok.clone(),
             medium: Some(med.to_owned()),
+        };
+    }
+    if let Some(rest) = tok.strip_prefix("electrolysis-") {
+        let mut parts = rest.split('_');
+        let mode_raw = parts.next().unwrap_or("");
+        let mode = ElectrolysisMode::parse(mode_raw);
+        let mut charge_f = None;
+        let mut temp = None;
+        let mut duration = None;
+        let mut until = None;
+        let mut valid = mode.is_some();
+        parse_electrochem_segments(
+            parts,
+            &mut charge_f,
+            &mut temp,
+            &mut duration,
+            &mut until,
+            &mut valid,
+        );
+        return ReactionToken::Electrochem {
+            raw: tok,
+            mode,
+            charge_f,
+            temp,
+            duration,
+            until,
+            valid,
+        };
+    }
+    if let Some(rest) = tok.strip_prefix("charge-") {
+        let mut parts = rest.split('_');
+        let charge_raw = parts.next().unwrap_or("");
+        let mut charge_f = parse_charge_faradays(charge_raw);
+        let mut temp = None;
+        let mut duration = None;
+        let mut until = None;
+        let mut valid = charge_f.is_some();
+        parse_electrochem_segments(
+            parts,
+            &mut charge_f,
+            &mut temp,
+            &mut duration,
+            &mut until,
+            &mut valid,
+        );
+        return ReactionToken::Electrochem {
+            raw: tok,
+            mode: None,
+            charge_f,
+            temp,
+            duration,
+            until,
+            valid,
         };
     }
     if let Some(rest) = tok.strip_prefix("hv-") {
@@ -2338,11 +2773,26 @@ fn parse_reaction_token(raw_tok: &str) -> ReactionToken {
         .map(parse_reaction_modifier)
         .collect();
 
+    if base_tok.eq_ignore_ascii_case("neat") {
+        return ReactionToken::Neat {
+            raw: tok,
+            modifiers,
+        };
+    }
     if is_r_ref(base_tok) {
         let reagent_ref = base_tok.to_owned();
         return ReactionToken::ReagentRef {
             raw: tok,
             reagent_ref,
+            anhydrous,
+            modifiers,
+        };
+    }
+    if is_intermediate_key(base_tok) {
+        let intermediate_ref = base_tok.to_owned();
+        return ReactionToken::IntermediateRef {
+            raw: tok,
+            intermediate_ref,
             anhydrous,
             modifiers,
         };
@@ -2412,6 +2862,9 @@ fn parse_reaction_modifier(seg: &str) -> ReactionModifier {
     }
     if lower == "susp" {
         return ReactionModifier::Suspension;
+    }
+    if lower == "neat" {
+        return ReactionModifier::Neat;
     }
     if seg.starts_with("cool-to-") || seg.starts_with("warm-to-") {
         let is_cool = seg.starts_with("cool-to-");
@@ -2527,7 +2980,8 @@ pub fn parse_workup_steps(line: &str) -> Vec<String> {
         .strip_prefix("WORKUP_")
         .unwrap_or(line.trim())
         .trim_end_matches(';');
-    body.split('|')
+    split_outside_quotes(body, '|')
+        .into_iter()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
@@ -2544,8 +2998,8 @@ pub(super) fn parse_workup_step(line: &str) -> ParsedWorkupStep {
         None => (trimmed.strip_prefix("WORKUP_").unwrap_or(trimmed), false),
     };
 
-    let tokens = body
-        .split('|')
+    let tokens = split_outside_quotes(body, '|')
+        .into_iter()
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(|tok| WorkupToken {
@@ -2570,6 +3024,9 @@ pub(super) fn is_allowed_workup_char(c: char) -> bool {
 
 pub(super) fn parse_workup_op(tok: &str) -> WorkupOp {
     let t = tok.trim();
+    if let Some(note) = parse_note_token(t) {
+        return WorkupOp::Note(note);
+    }
     if !t.chars().all(is_allowed_workup_char) {
         return WorkupOp::Raw(t.to_owned());
     }
@@ -2779,20 +3236,51 @@ pub(super) fn is_workup_token_in_purification(tok: &str) -> bool {
         .any(|bad| tok.starts_with(bad))
 }
 
+fn parse_purification_yield_token(part: &str) -> Option<ParsedValue<Percent>> {
+    let rest = part.trim().strip_prefix("yield-")?;
+    let num_str = rest.strip_suffix('%')?.trim();
+    if num_str.is_empty() {
+        return None;
+    }
+    let val = num_str.parse::<f64>().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    Some(ParsedValue::new(
+        format!("{num_str}%"),
+        Percent::new(val).ok(),
+    ))
+}
+
 pub(super) fn parse_purification_step(line: &str) -> ParsedPurificationStep {
     let trimmed = line.trim();
     let rest = trimmed.strip_prefix("PURIFICATION_").unwrap_or(trimmed);
-    let body = rest.split(';').next().unwrap_or(rest);
+    let body = split_outside_quotes(rest, ';')
+        .into_iter()
+        .next()
+        .unwrap_or(rest);
     let mut tokens = Vec::new();
     let mut info = PurificationInfo::default();
 
-    for part in body.split('|').map(str::trim).filter(|s| !s.is_empty()) {
+    for part in split_outside_quotes(body, '|')
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(note) = parse_note_token(part) {
+            info.notes.push(note.clone());
+            tokens.push(PurificationToken::Note(note));
+            continue;
+        }
         if !part.chars().all(is_allowed_purification_char) || is_workup_token_in_purification(part)
         {
             tokens.push(PurificationToken::Raw(part.to_owned()));
             continue;
         }
-        if is_purification_method_token(part) {
+        if let Some(yld) = parse_purification_yield_token(part) {
+            info.yield_pct = Some(yld.clone());
+            tokens.push(PurificationToken::Yield(yld));
+        } else if is_purification_method_token(part) {
             let method = classify_purification_method(part);
             info.method = Some(method.clone());
             tokens.push(PurificationToken::Method {
@@ -2964,22 +3452,98 @@ pub(super) fn classify_purification_loading(raw: &str) -> PurificationLoading {
     }
 }
 
-/// Convert a parsed Protocol DSL v5.5 document into a [`ProtocolIr`] so numeric
-/// stoichiometry, yield, and solvent boiling-point checks can run on v5.5 DSL too.
+fn strip_note_tokens(body: &str, delim: char) -> String {
+    let joiner = if delim == '+' { "+" } else { "|" };
+    split_outside_quotes(body, delim)
+        .into_iter()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && parse_note_token(p).is_none())
+        .collect::<Vec<_>>()
+        .join(joiner)
+}
+
+fn resolve_workup_solvent_key(
+    raw: &str,
+    reagents: &BTreeMap<String, ParsedReagentEntry>,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains('+') {
+        let parts: Vec<String> = trimmed
+            .split('+')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let k = p.trim_start_matches('~');
+                reagents
+                    .get(k)
+                    .map(|e| e.name.clone())
+                    .unwrap_or_else(|| k.to_owned())
+            })
+            .collect();
+        return (!parts.is_empty()).then(|| parts.join(" + "));
+    }
+    let key = trimmed.trim_start_matches('~');
+    let base_key = key.split("-x").next().unwrap_or(key);
+    if is_solv_ref(base_key) || is_r_ref(base_key) {
+        return reagents
+            .get(base_key)
+            .map(|e| e.name.clone())
+            .or_else(|| Some(base_key.to_owned()));
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Convert a parsed Protocol DSL v5.5/v5.6 document into a [`ProtocolIr`] so numeric
+/// stoichiometry, yield, and solvent boiling-point checks can run deterministically.
 #[must_use]
 pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
     let mut setup_info = SetupInfo::default();
     let mut has_setup = false;
+    let mut any_sealed = false;
+    let mut any_neat = false;
     let mut steps = Vec::new();
+    let mut notes: Vec<ProtocolNote> = Vec::new();
     let mut max_temp_c: Option<f64> = None;
     let mut total_min: f64 = 0.0;
     let mut reflux = false;
+    let mut current_section = ProtocolSection::Setup;
+    let mut used_rxn_solvents: Vec<String> = Vec::new();
+    let mut purif_yield: Option<ParsedValue<Percent>> = None;
 
     for step in &parsed.steps {
         match &step.tokens {
             DslStepTokens::Setup(setup_step) => {
+                current_section = ProtocolSection::Setup;
                 setup_info = setup_step.info.clone();
                 has_setup = true;
+                any_neat |= setup_step.info.neat;
+                any_sealed |= setup_step.info.sealed
+                    || matches!(
+                        setup_step.info.vessel.to_ascii_lowercase().as_str(),
+                        "bomb" | "parr" | "autoclave"
+                    );
+                let clean_setup = if setup_step.info.notes.is_empty() {
+                    step.content.clone()
+                } else {
+                    let body = step
+                        .content
+                        .trim()
+                        .strip_prefix("SETUP_")
+                        .unwrap_or(&step.content);
+                    let (body_no_semi, had_semi) = match body.strip_suffix(';') {
+                        Some(b) => (b, true),
+                        None => (body, false),
+                    };
+                    let stripped = strip_note_tokens(body_no_semi, '|');
+                    if had_semi {
+                        format!("SETUP_{stripped};")
+                    } else {
+                        format!("SETUP_{stripped}")
+                    }
+                };
                 steps.push(StepSpec {
                     section: ProtocolSection::Setup,
                     op: StepOp::Note,
@@ -2987,43 +3551,216 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
                     solvent: None,
                     temperature_c: None,
                     duration_min: None,
-                    details: Some(step.content.clone()),
+                    details: Some(clean_setup),
                 });
+                for tok in &setup_step.tokens {
+                    if let SetupToken::Note(text) = tok {
+                        let step_index = steps.len();
+                        steps.push(StepSpec {
+                            section: ProtocolSection::Setup,
+                            op: StepOp::Note,
+                            refs: Vec::new(),
+                            solvent: None,
+                            temperature_c: None,
+                            duration_min: None,
+                            details: Some(text.clone()),
+                        });
+                        notes.push(ProtocolNote {
+                            index: notes.len(),
+                            step_index,
+                            section: ProtocolSection::Setup,
+                            text: text.clone(),
+                        });
+                    }
+                }
             }
             DslStepTokens::Reaction(rxn_step) => {
+                current_section = ProtocolSection::Reaction;
+                let mut rxn_is_neat = setup_info.neat;
+                let mut rxn_solvent: Option<String> = None;
+                for phase in &rxn_step.phases {
+                    for tok in &phase.tokens {
+                        match tok {
+                            ReactionToken::Neat { .. } => {
+                                rxn_is_neat = true;
+                                any_neat = true;
+                            }
+                            ReactionToken::SolventRef { solvent_refs, .. } => {
+                                if rxn_solvent.is_none() {
+                                    if let Some(first_key) = solvent_refs.first() {
+                                        if let Some(entry) = parsed.reagents.get(first_key) {
+                                            rxn_solvent = Some(entry.name.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            ReactionToken::ReagentRef { modifiers, .. }
+                            | ReactionToken::IntermediateRef { modifiers, .. }
+                            | ReactionToken::Crude { modifiers, .. }
+                            | ReactionToken::ModifiersOnly { modifiers, .. }
+                            | ReactionToken::Stock { modifiers, .. }
+                            | ReactionToken::NamedReagent { modifiers, .. }
+                            | ReactionToken::Reflux { modifiers, .. }
+                                if modifiers
+                                    .iter()
+                                    .any(|m| matches!(m, ReactionModifier::Neat)) =>
+                            {
+                                rxn_is_neat = true;
+                                any_neat = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let effective_rxn_solvent = if rxn_is_neat {
+                    None
+                } else {
+                    rxn_solvent.clone()
+                };
+                if let Some(sol) = &effective_rxn_solvent {
+                    if !used_rxn_solvents
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case(sol))
+                    {
+                        used_rxn_solvents.push(sol.clone());
+                    }
+                }
+
                 for phase in &rxn_step.phases {
                     if phase_is_inline_monitor(phase) {
                         continue;
                     }
-                    let (phase_reflux, phase_temp, phase_dur, refs) =
-                        summarize_reaction_phase(phase);
-                    if phase_reflux {
-                        reflux = true;
+                    let phase_notes: Vec<String> = phase
+                        .tokens
+                        .iter()
+                        .filter_map(|t| match t {
+                            ReactionToken::Note { text, .. } => Some(text.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    let has_non_note = phase
+                        .tokens
+                        .iter()
+                        .any(|t| !matches!(t, ReactionToken::Note { .. }));
+
+                    if has_non_note {
+                        let (phase_reflux, phase_temp, phase_dur, refs) =
+                            summarize_reaction_phase(phase);
+                        if phase_reflux {
+                            reflux = true;
+                        }
+                        if let Some(t) = phase_temp {
+                            max_temp_c = Some(max_temp_c.map_or(t, |cur| cur.max(t)));
+                        }
+                        if let Some(mins) = phase_dur {
+                            total_min += mins;
+                        }
+                        let clean_details = if phase_notes.is_empty() {
+                            phase.raw.clone()
+                        } else {
+                            strip_note_tokens(&phase.raw, '+')
+                        };
+                        steps.push(StepSpec {
+                            section: ProtocolSection::Reaction,
+                            op: StepOp::Stir,
+                            refs,
+                            solvent: effective_rxn_solvent.clone(),
+                            temperature_c: phase_temp,
+                            duration_min: phase_dur,
+                            details: Some(clean_details),
+                        });
                     }
-                    if let Some(t) = phase_temp {
-                        max_temp_c = Some(max_temp_c.map_or(t, |cur| cur.max(t)));
+                    for text in phase_notes {
+                        let step_index = steps.len();
+                        steps.push(StepSpec {
+                            section: ProtocolSection::Reaction,
+                            op: StepOp::Note,
+                            refs: Vec::new(),
+                            solvent: None,
+                            temperature_c: None,
+                            duration_min: None,
+                            details: Some(text.clone()),
+                        });
+                        notes.push(ProtocolNote {
+                            index: notes.len(),
+                            step_index,
+                            section: ProtocolSection::Reaction,
+                            text,
+                        });
                     }
-                    if let Some(mins) = phase_dur {
-                        total_min += mins;
-                    }
-                    steps.push(StepSpec {
-                        section: ProtocolSection::Reaction,
-                        op: StepOp::Stir,
-                        refs,
-                        solvent: None,
-                        temperature_c: phase_temp,
-                        duration_min: phase_dur,
-                        details: Some(phase.raw.clone()),
-                    });
                 }
             }
             DslStepTokens::Workup(wu_step) => {
+                current_section = ProtocolSection::Workup;
                 for tok in &wu_step.tokens {
+                    if let WorkupOp::Note(text) = &tok.op {
+                        let step_index = steps.len();
+                        steps.push(StepSpec {
+                            section: ProtocolSection::Workup,
+                            op: StepOp::Note,
+                            refs: Vec::new(),
+                            solvent: None,
+                            temperature_c: None,
+                            duration_min: None,
+                            details: Some(text.clone()),
+                        });
+                        notes.push(ProtocolNote {
+                            index: notes.len(),
+                            step_index,
+                            section: ProtocolSection::Workup,
+                            text: text.clone(),
+                        });
+                        continue;
+                    }
+                    let mut step_solvent: Option<String> = None;
+                    let mut step_temp: Option<f64> = None;
+                    let mut step_dur: Option<f64> = None;
                     let op = match &tok.op {
                         WorkupOp::None => continue,
-                        WorkupOp::Quench { .. } => StepOp::Quench,
-                        WorkupOp::Extract { .. } => StepOp::Extract,
-                        WorkupOp::Wash { .. } => StepOp::Wash,
+                        WorkupOp::TempChange {
+                            is_cool,
+                            target,
+                            duration,
+                        } => {
+                            step_temp = target.celsius();
+                            step_dur = duration.as_ref().map(DurationSpec::total_minutes);
+                            if *is_cool {
+                                StepOp::Cool
+                            } else {
+                                StepOp::Heat
+                            }
+                        }
+                        WorkupOp::Quench {
+                            reagent, duration, ..
+                        } => {
+                            step_solvent = resolve_workup_solvent_key(reagent, &parsed.reagents);
+                            step_dur = duration.as_ref().map(DurationSpec::total_minutes);
+                            StepOp::Quench
+                        }
+                        WorkupOp::Extract { solvent, .. } => {
+                            step_solvent = solvent
+                                .as_deref()
+                                .and_then(|s| resolve_workup_solvent_key(s, &parsed.reagents));
+                            StepOp::Extract
+                        }
+                        WorkupOp::Dilute { solvent, .. } => {
+                            step_solvent = resolve_workup_solvent_key(solvent, &parsed.reagents);
+                            StepOp::Note
+                        }
+                        WorkupOp::Transfer { destination, .. } => {
+                            if !matches!(
+                                destination.to_ascii_lowercase().as_str(),
+                                "sepfunnel" | "sep"
+                            ) {
+                                step_solvent =
+                                    resolve_workup_solvent_key(destination, &parsed.reagents);
+                            }
+                            StepOp::Note
+                        }
+                        WorkupOp::Wash { reagent, .. } => {
+                            step_solvent = resolve_workup_solvent_key(reagent, &parsed.reagents);
+                            StepOp::Wash
+                        }
                         WorkupOp::Dry(_) => StepOp::Dry,
                         WorkupOp::Filter(_) => StepOp::Filter,
                         WorkupOp::Concentrate(_) | WorkupOp::Azeotrope(_) => StepOp::Concentrate,
@@ -3033,14 +3770,29 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
                         section: ProtocolSection::Workup,
                         op,
                         refs: Vec::new(),
-                        solvent: None,
-                        temperature_c: None,
-                        duration_min: None,
+                        solvent: step_solvent,
+                        temperature_c: step_temp,
+                        duration_min: step_dur,
                         details: Some(tok.raw.clone()),
                     });
                 }
             }
-            DslStepTokens::Purification(_) => {
+            DslStepTokens::Purification(purif_step) => {
+                current_section = ProtocolSection::Purification;
+                if let Some(yld) = &purif_step.info.yield_pct {
+                    purif_yield = Some(yld.clone());
+                }
+                let clean_purif = if purif_step.info.notes.is_empty() {
+                    step.content.clone()
+                } else {
+                    let body = step
+                        .content
+                        .trim()
+                        .strip_prefix("PURIFICATION_")
+                        .unwrap_or(&step.content);
+                    let stripped = strip_note_tokens(body, '|');
+                    format!("PURIFICATION_{stripped}")
+                };
                 steps.push(StepSpec {
                     section: ProtocolSection::Purification,
                     op: StepOp::Purify,
@@ -3048,14 +3800,54 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
                     solvent: None,
                     temperature_c: None,
                     duration_min: None,
-                    details: Some(step.content.clone()),
+                    details: Some(clean_purif),
                 });
+                for tok in &purif_step.tokens {
+                    if let PurificationToken::Note(text) = tok {
+                        let step_index = steps.len();
+                        steps.push(StepSpec {
+                            section: ProtocolSection::Purification,
+                            op: StepOp::Note,
+                            refs: Vec::new(),
+                            solvent: None,
+                            temperature_c: None,
+                            duration_min: None,
+                            details: Some(text.clone()),
+                        });
+                        notes.push(ProtocolNote {
+                            index: notes.len(),
+                            step_index,
+                            section: ProtocolSection::Purification,
+                            text: text.clone(),
+                        });
+                    }
+                }
+            }
+            DslStepTokens::Notes(notes_step) => {
+                for text in &notes_step.notes {
+                    let step_index = steps.len();
+                    steps.push(StepSpec {
+                        section: current_section,
+                        op: StepOp::Note,
+                        refs: Vec::new(),
+                        solvent: None,
+                        temperature_c: None,
+                        duration_min: None,
+                        details: Some(text.clone()),
+                    });
+                    notes.push(ProtocolNote {
+                        index: notes.len(),
+                        step_index,
+                        section: current_section,
+                        text: text.clone(),
+                    });
+                }
             }
         }
     }
 
     let mut reagents = Vec::new();
-    let mut primary_solvent: Option<String> = None;
+    let mut first_declared_solvent: Option<String> = None;
 
     let limiting_key = parsed
         .reagents
@@ -3078,14 +3870,19 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
 
     for (key, entry) in &parsed.reagents {
         let is_solvent = key.starts_with("solv");
-        if is_solvent && primary_solvent.is_none() {
-            primary_solvent = Some(entry.name.clone());
+        if is_solvent && first_declared_solvent.is_none() {
+            first_declared_solvent = Some(entry.name.clone());
         }
         let equiv = entry
             .equiv
             .as_ref()
             .and_then(ParsedValue::get)
             .map(Equivalence::get);
+        let mol_pct = entry
+            .mol_pct
+            .as_ref()
+            .and_then(ParsedValue::get)
+            .map(Percent::get);
         let mmol = entry
             .mmol
             .as_ref()
@@ -3112,6 +3909,8 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
             ReactionRole::Solvent
         } else if is_limiting {
             ReactionRole::Starting
+        } else if mol_pct.is_some() {
+            ReactionRole::Catalyst
         } else {
             ReactionRole::Reagent
         };
@@ -3124,11 +3923,51 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
             mw_g_mol: None,
             density_g_ml: None,
             equivalents: equiv,
+            mol_pct,
             mass_mg,
             volume_ml,
             mmol,
             molarity_m,
             limiting: is_limiting,
+        });
+    }
+
+    for (key, entry) in &parsed.intermediates {
+        reagents.push(ReagentSpec {
+            id: key.clone(),
+            name: entry.name.clone(),
+            role: ReactionRole::Intermediate,
+            formula: None,
+            cas: None,
+            mw_g_mol: None,
+            density_g_ml: None,
+            equivalents: entry
+                .equiv
+                .as_ref()
+                .and_then(ParsedValue::get)
+                .map(Equivalence::get),
+            mol_pct: None,
+            mass_mg: entry
+                .amount
+                .as_ref()
+                .and_then(ParsedValue::get)
+                .map(MassMg::get),
+            volume_ml: entry
+                .volume
+                .as_ref()
+                .and_then(ParsedValue::get)
+                .map(VolumeMl::get),
+            mmol: entry
+                .mmol
+                .as_ref()
+                .and_then(ParsedValue::get)
+                .map(MolesMmol::get),
+            molarity_m: entry
+                .concentration
+                .as_ref()
+                .and_then(ParsedValue::get)
+                .map(MolarityM::get),
+            limiting: false,
         });
     }
 
@@ -3142,6 +3981,7 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
             mw_g_mol: None,
             density_g_ml: None,
             equivalents: None,
+            mol_pct: None,
             mass_mg: parsed
                 .product_amount
                 .as_ref()
@@ -3166,7 +4006,20 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
         None
     };
 
-    let isolated_yield = if parsed.product_amount.is_some() || parsed.product_yield.is_some() {
+    let primary_solvent = if any_neat && used_rxn_solvents.is_empty() {
+        None
+    } else if used_rxn_solvents.len() > 1 {
+        // Multi-pot protocol with distinct solvents: per-step solvents govern boiling-point checks.
+        None
+    } else {
+        used_rxn_solvents
+            .into_iter()
+            .next()
+            .or(first_declared_solvent)
+    };
+
+    let effective_yield_pct = parsed.product_yield.as_ref().or(purif_yield.as_ref());
+    let isolated_yield = if parsed.product_amount.is_some() || effective_yield_pct.is_some() {
         Some(YieldSpec {
             product_id: (!parsed.product.is_empty()).then(|| "PRODUCT".to_owned()),
             isolated_mg: parsed
@@ -3174,7 +4027,7 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
                 .as_ref()
                 .and_then(ParsedValue::get)
                 .map(MassMg::get),
-            isolated_pct: parsed.product_yield.as_ref().and_then(|pv| {
+            isolated_pct: effective_yield_pct.and_then(|pv| {
                 pv.get()
                     .map(Percent::get)
                     .or_else(|| parse_percent_raw_f64(&pv.raw))
@@ -3198,15 +4051,13 @@ pub fn compact_dsl_to_protocol_ir(parsed: &ParsedDsl) -> ProtocolIr {
             duration_min: (total_min > 0.0).then_some(total_min),
             atmosphere: Some(atmosphere),
             solvent: primary_solvent,
+            neat: any_neat,
             reflux,
-            sealed: setup_info.sealed
-                || matches!(
-                    setup_info.vessel.to_ascii_lowercase().as_str(),
-                    "bomb" | "parr" | "autoclave"
-                ),
+            sealed: any_sealed,
         },
         reagents,
         steps,
+        notes,
         isolated_yield,
     }
 }
@@ -3228,6 +4079,16 @@ fn summarize_reaction_phase(
             ReactionToken::Reflux { modifiers, .. } => {
                 reflux = true;
                 extract_from_modifiers(modifiers, &mut reflux, &mut temp_c, &mut duration_min);
+            }
+            ReactionToken::Electrochem { temp, duration, .. } => {
+                if let Some(t) = temp.as_ref().and_then(ReactionTemp::celsius) {
+                    if temp_c.is_none() {
+                        temp_c = Some(t);
+                    }
+                }
+                if duration_min.is_none() {
+                    duration_min = duration.as_ref().map(DurationSpec::total_minutes);
+                }
             }
             ReactionToken::TempChange {
                 target, duration, ..
@@ -3261,7 +4122,8 @@ fn summarize_reaction_phase(
                         .or_else(|| sonicate.as_ref().and_then(SonicateSpec::total_minutes));
                 }
             }
-            ReactionToken::ModifiersOnly { modifiers, .. } => {
+            ReactionToken::ModifiersOnly { modifiers, .. }
+            | ReactionToken::Neat { modifiers, .. } => {
                 extract_from_modifiers(modifiers, &mut reflux, &mut temp_c, &mut duration_min);
             }
             ReactionToken::Stock {
@@ -3280,6 +4142,14 @@ fn summarize_reaction_phase(
                 ..
             } => {
                 refs.push(reagent_ref.clone());
+                extract_from_modifiers(modifiers, &mut reflux, &mut temp_c, &mut duration_min);
+            }
+            ReactionToken::IntermediateRef {
+                intermediate_ref,
+                modifiers,
+                ..
+            } => {
+                refs.push(intermediate_ref.clone());
                 extract_from_modifiers(modifiers, &mut reflux, &mut temp_c, &mut duration_min);
             }
             ReactionToken::SolventRef { modifiers, .. }
@@ -3331,8 +4201,21 @@ fn extract_from_modifiers(
     }
 }
 
+pub(super) fn is_intermediate_key(key: &str) -> bool {
+    if key == "INTERMEDIATE" || key == "INT" {
+        return true;
+    }
+    if let Some(rest) = key.strip_prefix("INTERMEDIATE") {
+        return is_bare_digits(rest);
+    }
+    if let Some(rest) = key.strip_prefix("INT") {
+        return is_bare_digits(rest);
+    }
+    false
+}
+
 pub(super) fn is_reagent_header_key(key: &str) -> bool {
-    if key == "PRODUCT" || key == "solv" {
+    if key == "PRODUCT" || key == "solv" || is_intermediate_key(key) {
         return true;
     }
     if let Some(rest) = key.strip_prefix('R') {
@@ -3449,7 +4332,7 @@ fn parse_product_amounts_inner(
     (amount, yield_pct, non_positive)
 }
 
-fn parse_percent_raw_f64(raw: &str) -> Option<f64> {
+pub(super) fn parse_percent_raw_f64(raw: &str) -> Option<f64> {
     raw.trim()
         .strip_suffix('%')
         .map(str::trim)
@@ -3633,6 +4516,7 @@ fn is_duration_modifier(p: &str) -> bool {
         let num = rest
             .strip_suffix("min")
             .or_else(|| rest.strip_suffix("hr"))
+            .or_else(|| rest.strip_suffix('h'))
             .or_else(|| rest.strip_suffix("days"))
             .or_else(|| rest.strip_suffix("day"))
             .unwrap_or(rest);

@@ -1,7 +1,7 @@
 use crate::catalog::{lookup_solvent, parse_formula_mw, SOLVENT_CATALOG};
 use crate::ir::{
-    Atmosphere, ConditionSpec, ProtocolDocument, ProtocolIr, ProtocolSection, ReagentSpec, StepOp,
-    StepSpec, YieldSpec, PROTOCOL_SECTION_ORDER, SCHEMA_VERSION,
+    Atmosphere, ConditionSpec, ProtocolDocument, ProtocolIr, ProtocolNote, ProtocolSection,
+    ReagentSpec, StepOp, StepSpec, YieldSpec, PROTOCOL_SECTION_ORDER, SCHEMA_VERSION,
 };
 use crate::units::format_compact_f64;
 use std::fmt;
@@ -47,6 +47,9 @@ pub fn encode_dsl(ir: &ProtocolIr) -> String {
         if let Some(sol) = ir.conditions.solvent.as_deref().filter(|s| !s.is_empty()) {
             out.push_str(&format!(" solvent={}", format_atom(sol)));
         }
+        if ir.conditions.neat {
+            out.push_str(" neat=true");
+        }
         if ir.conditions.reflux {
             out.push_str(" reflux=true");
         }
@@ -77,6 +80,9 @@ pub fn encode_dsl(ir: &ProtocolIr) -> String {
         }
         if let Some(eq) = r.equivalents {
             out.push_str(&format!(" equiv={}", format_compact_f64(eq)));
+        }
+        if let Some(mp) = r.mol_pct {
+            out.push_str(&format!(" mol_pct={}%", format_compact_f64(mp)));
         }
         if let Some(mass) = r.mass_mg {
             out.push_str(&format!(" mass={}mg", format_compact_f64(mass)));
@@ -157,6 +163,7 @@ pub fn parse_dsl(input: &str) -> Result<ProtocolIr, DslParseError> {
     let mut conditions = ConditionSpec::default();
     let mut reagents = Vec::new();
     let mut steps = Vec::new();
+    let mut notes = Vec::new();
     let mut isolated_yield: Option<YieldSpec> = None;
     let mut section = ProtocolSection::Setup;
 
@@ -215,6 +222,7 @@ pub fn parse_dsl(input: &str) -> Result<ProtocolIr, DslParseError> {
                             })?);
                     }
                     "solvent" => conditions.solvent = Some(v),
+                    "neat" => conditions.neat = parse_bool_token(&v, line_no)?,
                     "reflux" => conditions.reflux = parse_bool_token(&v, line_no)?,
                     "sealed" => conditions.sealed = parse_bool_token(&v, line_no)?,
                     other => {
@@ -244,6 +252,7 @@ pub fn parse_dsl(input: &str) -> Result<ProtocolIr, DslParseError> {
                 cas: None,
                 mw_g_mol: None,
                 equivalents: None,
+                mol_pct: None,
                 mass_mg: None,
                 volume_ml: None,
                 mmol: None,
@@ -266,6 +275,7 @@ pub fn parse_dsl(input: &str) -> Result<ProtocolIr, DslParseError> {
                     "cas" => spec.cas = Some(v),
                     "mw" => spec.mw_g_mol = Some(parse_f64_token(&v, "mw", line_no)?),
                     "equiv" => spec.equivalents = Some(parse_f64_token(&v, "equiv", line_no)?),
+                    "mol_pct" => spec.mol_pct = Some(parse_pct_token(&v, line_no)?),
                     "mass" => spec.mass_mg = Some(parse_mass_mg_token(&v, line_no)?),
                     "volume" => spec.volume_ml = Some(parse_vol_ml_token(&v, line_no)?),
                     "mmol" => spec.mmol = Some(parse_mmol_token(&v, line_no)?),
@@ -362,6 +372,21 @@ pub fn parse_dsl(input: &str) -> Result<ProtocolIr, DslParseError> {
                 }
             }
         }
+        if step.op == StepOp::Note {
+            if let Some(text) = step
+                .details
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                notes.push(ProtocolNote {
+                    index: notes.len(),
+                    step_index: steps.len(),
+                    section,
+                    text: text.to_string(),
+                });
+            }
+        }
         steps.push(step);
     }
 
@@ -372,6 +397,7 @@ pub fn parse_dsl(input: &str) -> Result<ProtocolIr, DslParseError> {
         conditions,
         reagents,
         steps,
+        notes,
         isolated_yield,
     })
 }
@@ -387,6 +413,8 @@ pub fn validate_canonical_roundtrip(ir: &ProtocolIr) -> Result<bool, DslParseErr
 /// Renders a notebook-ready Markdown view of the compiled protocol.
 pub fn render_markdown(ir: &ProtocolIr) -> ProtocolDocument {
     let mut md = String::new();
+    let indexed_note_steps: std::collections::HashSet<usize> =
+        ir.notes.iter().map(|n| n.step_index).collect();
     md.push_str(&format!("# {}\n\n", ir.title.trim()));
     if let Some(v) = ir.vessel.as_deref().filter(|s| !s.is_empty()) {
         md.push_str(&format!("- **Vessel:** {v}\n"));
@@ -402,7 +430,9 @@ pub fn render_markdown(ir: &ProtocolIr) -> ProtocolDocument {
         if let Some(atm) = ir.conditions.atmosphere {
             conds.push(atm.as_str().to_string());
         }
-        if let Some(sol) = &ir.conditions.solvent {
+        if ir.conditions.neat {
+            conds.push("neat".to_string());
+        } else if let Some(sol) = &ir.conditions.solvent {
             conds.push(format!("in {sol}"));
         }
         if ir.conditions.reflux {
@@ -442,12 +472,23 @@ pub fn render_markdown(ir: &ProtocolIr) -> ProtocolDocument {
 
     for section_title in PROTOCOL_SECTION_ORDER {
         let sec = ProtocolSection::parse(section_title).unwrap();
-        let matching: Vec<&StepSpec> = ir.steps.iter().filter(|s| s.section == sec).collect();
+        let matching: Vec<(usize, &StepSpec)> = ir
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.section == sec)
+            .collect();
         if matching.is_empty() {
             continue;
         }
         md.push_str(&format!("\n### {section_title}\n\n"));
-        for (i, step) in matching.iter().enumerate() {
+        for (i, (step_idx, step)) in matching.iter().enumerate() {
+            if step.op == StepOp::Note && indexed_note_steps.contains(step_idx) {
+                let raw_note = step.details.as_deref().map(str::trim).unwrap_or("");
+                let clean = clean_raw_note_text(raw_note);
+                md.push_str(&format!("{}. **Note:** {clean}\n", i + 1));
+                continue;
+            }
             let text = step
                 .details
                 .as_deref()
@@ -484,6 +525,19 @@ pub fn render_markdown(ir: &ProtocolIr) -> ProtocolDocument {
         }
     }
 
+    if !ir.notes.is_empty() {
+        md.push_str("\n## Notes\n\n");
+        for note in &ir.notes {
+            let clean = clean_raw_note_text(&note.text);
+            md.push_str(&format!(
+                "{}. **{}** (step {}): {clean}\n",
+                note.index + 1,
+                note.section.title(),
+                note.step_index + 1
+            ));
+        }
+    }
+
     if let Some(y) = &ir.isolated_yield {
         md.push_str("\n## Outcome\n\n");
         let mut parts = Vec::new();
@@ -502,6 +556,19 @@ pub fn render_markdown(ir: &ProtocolIr) -> ProtocolDocument {
     ProtocolDocument {
         title: ir.title.clone(),
         markdown: md,
+    }
+}
+
+fn clean_raw_note_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix("note-").unwrap_or(trimmed).trim();
+    if stripped.len() >= 2 && stripped.starts_with('"') && stripped.ends_with('"') {
+        stripped[1..stripped.len() - 1]
+            .replace("\\\"", "\"")
+            .trim()
+            .to_string()
+    } else {
+        stripped.to_string()
     }
 }
 
@@ -827,6 +894,7 @@ fn extract_reagents_from_prose(text: &str, out: &mut Vec<ReagentSpec>) {
             cas: None,
             mw_g_mol,
             equivalents: equiv.or(if limiting { Some(1.0) } else { None }),
+            mol_pct: None,
             mass_mg,
             volume_ml: vol_ml,
             mmol,
@@ -938,6 +1006,7 @@ fn has_any_condition(c: &ConditionSpec) -> bool {
         || c.duration_min.is_some()
         || c.atmosphere.is_some()
         || c.solvent.is_some()
+        || c.neat
         || c.reflux
         || c.sealed
 }

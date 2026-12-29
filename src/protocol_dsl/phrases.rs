@@ -268,6 +268,8 @@ pub fn lookup_vessel_phrase(vessel: &str) -> Option<&'static str> {
         "autoclave" => Some("autoclave"),
         "microcentrifuge" => Some("microcentrifuge tube"),
         "nmrtube" | "nmr-tube" => Some("NMR tube"),
+        "undivided-cell" => Some("undivided electrochemical cell"),
+        "divided-cell" => Some("divided electrochemical cell"),
         _ => None,
     }
 }
