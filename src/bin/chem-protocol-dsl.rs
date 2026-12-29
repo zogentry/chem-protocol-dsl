@@ -5,7 +5,7 @@ use chem_protocol_dsl::{
     compact_dsl_to_protocol_ir, decode_dsl_with_table, decode_freeform, encode_dsl, format_issues,
     format_llm_feedback, is_compact_dsl, parse_compact_dsl, parse_dsl, protocol_ir_json_schema,
     render_markdown, render_si_prose, validate_dsl_with_chemistry, validate_protocol,
-    DecoderOptions, ProtocolIr, CORRECTION_PROMPT, DSL_SYSTEM_PROMPT_V55,
+    DecoderOptions, ProtocolIr, CORRECTION_PROMPT, DSL_SYSTEM_PROMPT_V55, DSL_SYSTEM_PROMPT_V56,
 };
 use std::env;
 use std::fs;
@@ -20,7 +20,11 @@ fn main() {
 
     match args[1].as_str() {
         "prompt" => {
-            print!("{DSL_SYSTEM_PROMPT_V55}");
+            if args.iter().any(|a| a == "--v5.6" || a == "--v56") {
+                print!("{DSL_SYSTEM_PROMPT_V56}");
+            } else {
+                print!("{DSL_SYSTEM_PROMPT_V55}");
+            }
         }
         "correction-prompt" => {
             print!("{CORRECTION_PROMPT}");
@@ -166,12 +170,12 @@ fn print_usage() {
     eprintln!(
         "chem-protocol-dsl CLI\n\
          Subcommands:\n\
-         \tprompt                            Print the full Protocol DSL v5.5 LLM system prompt\n\
+         \tprompt [--v5.6]                   Print the Protocol DSL v5.5 (or v5.6) LLM system prompt\n\
          \tcorrection-prompt                 Print the validator self-correction prompt\n\
          \tschema                            Emit Draft 2020-12 JSON Schema for ProtocolIr\n\
-         \tvalidate <file> [--json]          Validate Protocol DSL v5.5 or ProtocolIr JSON\n\
+         \tvalidate <file> [--json]          Validate Protocol DSL v5.5/v5.6 or ProtocolIr JSON\n\
          \tencode <ir.json>                  Encode JSON IR -> canonical .dsl\n\
-         \tdecode <file.dsl|prose.txt>       Decode Protocol DSL v5.5 / .dsl / prose -> JSON IR\n\
+         \tdecode <file.dsl|prose.txt>       Decode Protocol DSL v5.5/v5.6 / .dsl / prose -> JSON IR\n\
          \tmarkdown <file.dsl|ir.json>       Render notebook-ready Markdown table & steps\n\
          \tsi <file.dsl|ir.json>             Compile thesis/SI-quality experimental prose"
     );

@@ -91,7 +91,7 @@ pub fn validate_protocol(ir: &ProtocolIr) -> ValidationReport {
                 message: format!("Invalid temperature {t} °C (must be >= -273.15 °C)."),
                 suggestion: "Check Celsius vs Kelvin conversion.".into(),
             });
-        } else if !ir.conditions.sealed {
+        } else if !ir.conditions.sealed && !ir.conditions.neat {
             if let Some(sol) = ir.conditions.solvent.as_deref() {
                 if let Some(bp) = lookup_solvent_bp_c(sol) {
                     if t > f64::from(bp) + 5.0 {
@@ -240,6 +240,7 @@ pub fn validate_protocol(ir: &ProtocolIr) -> ValidationReport {
             for (idx, r) in ir.reagents.iter().enumerate() {
                 if r.id == lim.id
                     || r.role == ReactionRole::Solvent
+                    || r.role == ReactionRole::Intermediate
                     || r.role == ReactionRole::Product
                 {
                     continue;
@@ -297,7 +298,7 @@ pub fn validate_protocol(ir: &ProtocolIr) -> ValidationReport {
                     message: format!("Step {} has impossible temperature {t} °C.", idx + 1),
                     suggestion: "Supply temperature >= -273.15 °C.".into(),
                 });
-            } else if !ir.conditions.sealed {
+            } else if !ir.conditions.sealed && !ir.conditions.neat {
                 let effective_sol = step.solvent.as_deref().or(ir.conditions.solvent.as_deref());
                 if let Some(sol) = effective_sol {
                     if let Some(bp) = lookup_solvent_bp_c(sol) {

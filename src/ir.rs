@@ -12,6 +12,7 @@ pub enum ReactionRole {
     Reagent,
     Catalyst,
     Solvent,
+    Intermediate,
     Product,
 }
 
@@ -22,6 +23,7 @@ impl ReactionRole {
             Self::Reagent => "reagent",
             Self::Catalyst => "catalyst",
             Self::Solvent => "solvent",
+            Self::Intermediate => "intermediate",
             Self::Product => "product",
         }
     }
@@ -32,6 +34,7 @@ impl ReactionRole {
             "reagent" | "base" | "oxidant" | "reductant" | "additive" => Some(Self::Reagent),
             "catalyst" | "cat" | "ligand" => Some(Self::Catalyst),
             "solvent" => Some(Self::Solvent),
+            "intermediate" | "int" => Some(Self::Intermediate),
             "product" | "target" => Some(Self::Product),
             _ => None,
         }
@@ -189,6 +192,8 @@ pub struct ReagentSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equivalents: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mol_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mass_mg: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_ml: Option<f64>,
@@ -217,6 +222,8 @@ pub struct ConditionSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solvent: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub neat: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub reflux: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub sealed: bool,
@@ -236,6 +243,15 @@ pub struct StepSpec {
     pub duration_min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
+}
+
+/// Indexed mid-protocol or standalone observation/note anchored to its exact step position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtocolNote {
+    pub index: usize,
+    pub step_index: usize,
+    pub section: ProtocolSection,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -262,6 +278,8 @@ pub struct ProtocolIr {
     pub reagents: Vec<ReagentSpec>,
     #[serde(default)]
     pub steps: Vec<StepSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ProtocolNote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolated_yield: Option<YieldSpec>,
 }
@@ -275,6 +293,7 @@ impl ProtocolIr {
             conditions: ConditionSpec::default(),
             reagents: Vec::new(),
             steps: Vec::new(),
+            notes: Vec::new(),
             isolated_yield: None,
         }
     }
@@ -310,6 +329,7 @@ pub fn protocol_ir_json_schema() -> Value {
                         "enum": ["air", "nitrogen", "argon", "oxygen", "hydrogen", "vacuum", null]
                     },
                     "solvent": { "type": ["string", "null"] },
+                    "neat": { "type": "boolean" },
                     "reflux": { "type": "boolean" },
                     "sealed": { "type": "boolean" }
                 }
@@ -323,11 +343,12 @@ pub fn protocol_ir_json_schema() -> Value {
                     "properties": {
                         "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$" },
                         "name": { "type": "string", "minLength": 1 },
-                        "role": { "type": "string", "enum": ["starting", "reagent", "catalyst", "solvent", "product"] },
+                        "role": { "type": "string", "enum": ["starting", "reagent", "catalyst", "solvent", "intermediate", "product"] },
                         "formula": { "type": ["string", "null"] },
                         "cas": { "type": ["string", "null"], "pattern": "^[0-9]{2,7}-[0-9]{2}-[0-9]$" },
                         "mw_g_mol": { "type": ["number", "null"], "exclusiveMinimum": 0.0 },
                         "equivalents": { "type": ["number", "null"], "minimum": 0.0 },
+                        "mol_pct": { "type": ["number", "null"], "minimum": 0.0, "maximum": 100.0 },
                         "mass_mg": { "type": ["number", "null"], "minimum": 0.0 },
                         "volume_ml": { "type": ["number", "null"], "minimum": 0.0 },
                         "mmol": { "type": ["number", "null"], "minimum": 0.0 },
@@ -351,6 +372,20 @@ pub fn protocol_ir_json_schema() -> Value {
                         "temperature_c": { "type": ["number", "null"], "minimum": -273.15 },
                         "duration_min": { "type": ["number", "null"], "minimum": 0.0 },
                         "details": { "type": ["string", "null"] }
+                    }
+                }
+            },
+            "notes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["index", "step_index", "section", "text"],
+                    "properties": {
+                        "index": { "type": "integer", "minimum": 0 },
+                        "step_index": { "type": "integer", "minimum": 0 },
+                        "section": { "type": "string", "enum": ["setup", "reaction", "workup", "purification"] },
+                        "text": { "type": "string", "minLength": 1 }
                     }
                 }
             },

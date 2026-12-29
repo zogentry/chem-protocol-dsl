@@ -3,9 +3,9 @@
 use super::parser::{
     clean_dsl_response, compact_dsl_to_protocol_ir, is_allowed_purification_char,
     is_allowed_workup_char, is_bare_digits, is_r_ref, is_solv_ref, is_workup_token_in_purification,
-    parse_dsl_with_diagnostics, DslStepTokens, ParsedPurificationStep, ParsedReactionStep,
-    ParsedSetupStep, ParsedValue, ParsedWorkupStep, PurificationToken, ReactionModifier,
-    ReactionToken, ReagentHeaderRow, SetupToken, WorkupOp,
+    parse_dsl_with_diagnostics, parse_percent_raw_f64, DslStepTokens, ParsedPurificationStep,
+    ParsedReactionStep, ParsedSetupStep, ParsedValue, ParsedWorkupStep, PurificationToken,
+    ReactionModifier, ReactionToken, ReagentHeaderRow, SetupToken, WorkupOp,
 };
 use crate::units::{Equivalence, MassMg, MolarityM, MolesMmol, VolumeMl};
 use crate::validator::{validate_protocol, ValidationCode, ValidationSeverity};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-/// Severity of a Protocol DSL v5.5 validation finding.
+/// Severity of a Protocol DSL v5.5/v5.6 validation finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DslIssueSeverity {
@@ -21,7 +21,7 @@ pub enum DslIssueSeverity {
     Warning,
 }
 
-/// Protocol DSL v5.5 section associated with a [`DslValidationIssue`].
+/// Protocol DSL v5.5/v5.6 section associated with a [`DslValidationIssue`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DslIssueSection {
@@ -94,6 +94,8 @@ pub enum DslIssueCode {
     WorkupTokenInPurification,
     UnknownPurificationToken,
     SolventBoilingPointExceeded,
+    #[serde(rename = "yield_over_100")]
+    YieldOver100,
     YieldOutOfRange,
     MassMmolMwMismatch,
     EquivalenceMismatch,
@@ -161,6 +163,7 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
             DslStepTokens::Reaction(r) => reaction_steps.push((&step.content, r)),
             DslStepTokens::Workup(w) => workup_steps.push((&step.content, w)),
             DslStepTokens::Purification(p) => purification_steps.push((&step.content, p)),
+            DslStepTokens::Notes(_) => {}
         }
     }
 
@@ -248,7 +251,7 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
             );
         }
         for (_raw_line, step) in &reaction_steps {
-            check_declared_refs(step, &parsed.reagents, &mut issues);
+            check_declared_refs(step, &parsed.reagents, &parsed.intermediates, &mut issues);
         }
     }
 
@@ -492,7 +495,8 @@ fn validate_reaction_token(tok: &ReactionToken, issues: &mut Vec<DslValidationIs
                 Some("Close REACTION_; and start a WORKUP_conc; line instead"),
             );
         }
-        ReactionToken::PurgeGas { .. }
+        ReactionToken::Note { .. }
+        | ReactionToken::PurgeGas { .. }
         | ReactionToken::Dilute { .. }
         | ReactionToken::Treat { .. }
         | ReactionToken::Quench { .. } => {}
@@ -502,6 +506,7 @@ fn validate_reaction_token(tok: &ReactionToken, issues: &mut Vec<DslValidationIs
             }
         }
         ReactionToken::Photochem { raw, valid, .. }
+        | ReactionToken::Electrochem { raw, valid, .. }
         | ReactionToken::Sparge { raw, valid, .. }
         | ReactionToken::TempChange { raw, valid, .. }
         | ReactionToken::ModifiersOnly { raw, valid, .. }
@@ -519,6 +524,8 @@ fn validate_reaction_token(tok: &ReactionToken, issues: &mut Vec<DslValidationIs
             }
         }
         ReactionToken::ReagentRef { raw, modifiers, .. }
+        | ReactionToken::IntermediateRef { raw, modifiers, .. }
+        | ReactionToken::Neat { raw, modifiers }
         | ReactionToken::Crude { raw, modifiers, .. } => {
             if !modifiers.iter().all(ReactionModifier::is_valid_inline) {
                 warn_unknown_reaction_token(raw, issues);
@@ -673,44 +680,77 @@ fn validate_purification(
     partial: bool,
 ) {
     for tok in &step.tokens {
-        if let PurificationToken::Raw(raw_tok) = tok {
-            if !raw_tok.chars().all(is_allowed_purification_char) {
-                push_issue(
-                    issues,
-                    DslIssueSection::Purification,
-                    DslIssueCode::InvalidTokenCharacters,
-                    DslIssueSeverity::Error,
-                    "Invalid characters in purification token",
-                    Some(raw_tok),
-                    None,
-                );
-                continue;
+        match tok {
+            PurificationToken::Yield(pv) => {
+                if let Some(val) = parse_percent_raw_f64(&pv.raw) {
+                    if val > 100.0 {
+                        push_issue(
+                            issues,
+                            DslIssueSection::Purification,
+                            DslIssueCode::YieldOver100,
+                            DslIssueSeverity::Error,
+                            format!("Isolated yield \"{}\" exceeds 100%.", pv.raw),
+                            Some(&pv.raw),
+                            Some("Verify isolated mass and theoretical yield (must be > 0% and <= 100%)"),
+                        );
+                    } else if val <= 0.0 {
+                        push_issue(
+                            issues,
+                            DslIssueSection::Purification,
+                            DslIssueCode::NonPositiveQuantity,
+                            DslIssueSeverity::Error,
+                            format!(
+                                "Non-positive isolated yield \"{}\"; expected a positive percentage (<= 100%).",
+                                pv.raw
+                            ),
+                            Some(&pv.raw),
+                            Some("Provide a positive isolated yield percentage (<= 100%) or omit yield-X%"),
+                        );
+                    }
+                }
             }
+            PurificationToken::Raw(raw_tok) => {
+                if !raw_tok.chars().all(is_allowed_purification_char) {
+                    push_issue(
+                        issues,
+                        DslIssueSection::Purification,
+                        DslIssueCode::InvalidTokenCharacters,
+                        DslIssueSeverity::Error,
+                        "Invalid characters in purification token",
+                        Some(raw_tok),
+                        None,
+                    );
+                    continue;
+                }
 
-            if is_workup_token_in_purification(raw_tok) {
-                push_issue(
-                    issues,
-                    DslIssueSection::Purification,
-                    DslIssueCode::WorkupTokenInPurification,
-                    DslIssueSeverity::Error,
-                    format!("Workup token \"{raw_tok}\" found in purification. Move to WORKUP_."),
-                    Some(raw_tok),
-                    None,
-                );
-                continue;
-            }
+                if is_workup_token_in_purification(raw_tok) {
+                    push_issue(
+                        issues,
+                        DslIssueSection::Purification,
+                        DslIssueCode::WorkupTokenInPurification,
+                        DslIssueSeverity::Error,
+                        format!(
+                            "Workup token \"{raw_tok}\" found in purification. Move to WORKUP_."
+                        ),
+                        Some(raw_tok),
+                        None,
+                    );
+                    continue;
+                }
 
-            if !partial {
-                push_issue(
-                    issues,
-                    DslIssueSection::Purification,
-                    DslIssueCode::UnknownPurificationToken,
-                    DslIssueSeverity::Warning,
-                    format!("Purification token \"{raw_tok}\" doesn't match known patterns."),
-                    Some(raw_tok),
-                    None,
-                );
+                if !partial {
+                    push_issue(
+                        issues,
+                        DslIssueSection::Purification,
+                        DslIssueCode::UnknownPurificationToken,
+                        DslIssueSeverity::Warning,
+                        format!("Purification token \"{raw_tok}\" doesn't match known patterns."),
+                        Some(raw_tok),
+                        None,
+                    );
+                }
             }
+            _ => {}
         }
     }
 }
@@ -718,17 +758,21 @@ fn validate_purification(
 fn check_declared_refs(
     step: &ParsedReactionStep,
     declared: &BTreeMap<String, super::parser::ParsedReagentEntry>,
+    intermediates: &BTreeMap<String, super::parser::ParsedReagentEntry>,
     issues: &mut Vec<DslValidationIssue>,
 ) {
     for phase in &step.phases {
         for tok in &phase.tokens {
             let candidate = match tok {
                 ReactionToken::ReagentRef { reagent_ref, .. } => Some(reagent_ref.as_str()),
+                ReactionToken::IntermediateRef {
+                    intermediate_ref, ..
+                } => Some(intermediate_ref.as_str()),
                 ReactionToken::Stock { reagent_ref, .. } => reagent_ref.as_deref(),
                 _ => None,
             };
             if let Some(cand) = candidate {
-                if !declared.contains_key(cand) {
+                if !declared.contains_key(cand) && !intermediates.contains_key(cand) {
                     push_issue(
                         issues,
                         DslIssueSection::Reaction,
@@ -736,7 +780,7 @@ fn check_declared_refs(
                         DslIssueSeverity::Error,
                         format!("Undeclared reagent reference \"{cand}\" used in REACTION_."),
                         Some(cand),
-                        Some("Declare every R# used in REACTION_ inside REAGENTS:"),
+                        Some("Declare every R# or INTERMEDIATE used in REACTION_ inside REAGENTS:"),
                     );
                 }
             }
@@ -758,6 +802,25 @@ fn validate_reagents_section(rows: &[ReagentHeaderRow], issues: &mut Vec<DslVali
                 Some(&row.raw_line),
                 Some("Give each reagent or solvent a unique key (e.g., R1, R2, solv1, solv2)"),
             );
+        }
+
+        if let Some(prod_yield) = &row.product_yield {
+            if let Some(val) = parse_percent_raw_f64(&prod_yield.raw) {
+                if val > 100.0 {
+                    push_issue(
+                        issues,
+                        DslIssueSection::Reagents,
+                        DslIssueCode::YieldOver100,
+                        DslIssueSeverity::Error,
+                        format!(
+                            "Isolated yield \"{}\" for {} exceeds 100%.",
+                            prod_yield.raw, row.key
+                        ),
+                        Some(&row.raw_line),
+                        Some("Verify isolated mass and theoretical yield (must be <= 100%)"),
+                    );
+                }
+            }
         }
 
         if let Some(entry) = &row.entry {
@@ -784,6 +847,24 @@ fn validate_reagents_section(rows: &[ReagentHeaderRow], issues: &mut Vec<DslVali
                 &row.raw_line,
                 issues,
             );
+            if let Some(yld) = &entry.yield_pct {
+                if let Some(val) = parse_percent_raw_f64(&yld.raw) {
+                    if val > 100.0 {
+                        push_issue(
+                            issues,
+                            DslIssueSection::Reagents,
+                            DslIssueCode::YieldOver100,
+                            DslIssueSeverity::Error,
+                            format!(
+                                "Isolated yield \"{}\" for {} exceeds 100%.",
+                                yld.raw, row.key
+                            ),
+                            Some(&row.raw_line),
+                            Some("Verify isolated yield percentage (must be <= 100%)"),
+                        );
+                    }
+                }
+            }
         }
 
         for bad in &row.extra_non_positive {

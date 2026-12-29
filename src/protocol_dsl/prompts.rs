@@ -6,6 +6,11 @@
 /// exact reagent/amount preservation rules).
 pub const DSL_SYSTEM_PROMPT_V55: &str = include_str!("../../prompts/protocol-dsl-v5.5.txt");
 
+/// Protocol DSL v5.6 system prompt extending v5.5 with indexed protocol notes (`note-"..."`,
+/// `NOTES_...;`), electrochemistry, neat/solvent-free reactions, two-pot `INTERMEDIATE` blocks,
+/// and validated `yield-XX%` tokens.
+pub const DSL_SYSTEM_PROMPT_V56: &str = include_str!("../../prompts/protocol-dsl-v5.6.txt");
+
 /// Validator self-correction prompt fed back to the LLM when [`super::validate_dsl`]
 /// reports structural or token errors.
 pub const CORRECTION_PROMPT: &str = include_str!("../../prompts/correction-prompt.txt");
