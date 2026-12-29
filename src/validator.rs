@@ -1,5 +1,5 @@
 use crate::catalog::{lookup_solvent_bp_c, parse_formula_mw, validate_cas_checksum};
-use crate::ir::{ProtocolIr, ReactionRole, ReagentSpec};
+use crate::ir::{Atmosphere, ProtocolIr, ReactionRole, ReagentSpec};
 use crate::units::{format_compact_f64, TemperatureC};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -29,6 +29,9 @@ pub enum ValidationCode {
     YieldMassExceedsTheoretical,
     SolventBoilingPointExceeded,
     PressurizedSuperheatedMissingSafetyNote,
+    PyrophoricMissingSafetyNote,
+    IncompatibleHazardMissingSafetyNote,
+    ToxicGasMissingSafetyNote,
     EmptyProtocolSteps,
 }
 
@@ -379,6 +382,10 @@ pub fn validate_protocol(ir: &ProtocolIr) -> ValidationReport {
         }
     }
 
+    if !has_safety_note(ir) {
+        check_chemical_hazard_safety_notes(ir, &mut issues);
+    }
+
     // Yield validation
     if let Some(y) = &ir.isolated_yield {
         if let Some(pid) = y.product_id.as_deref() {
@@ -592,11 +599,367 @@ fn has_safety_note(ir: &ProtocolIr) -> bool {
         "boiling",
         "superheat",
         "shield",
+        "blast",
+        "pyrophoric",
+        "explosive",
+        "toxic",
+        "fume hood",
+        "fume-hood",
+        "vent",
+        "runaway",
+        "exotherm",
+        "hcn",
+        "h2s",
+        "hn3",
+        "phosgene",
     ];
     ir.notes.iter().any(|n| {
         let lower = n.text.to_ascii_lowercase();
         SAFETY_KEYWORDS.iter().any(|kw| lower.contains(kw))
     })
+}
+
+fn contains_chem_token(haystack_lower: &str, token: &str) -> bool {
+    let bytes = haystack_lower.as_bytes();
+    let t_len = token.len();
+    let mut start = 0;
+    while let Some(pos) = haystack_lower[start..].find(token) {
+        let abs = start + pos;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let right_idx = abs + t_len;
+        let right_ok = right_idx == bytes.len() || !bytes[right_idx].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+fn contains_any_token(haystack_lower: &str, tokens: &[&str]) -> bool {
+    tokens
+        .iter()
+        .any(|&tok| contains_chem_token(haystack_lower, tok))
+}
+
+fn check_chemical_hazard_safety_notes(ir: &ProtocolIr, issues: &mut Vec<ValidationIssue>) {
+    const EXTREME_PYROPHORICS: &[&str] = &[
+        "t-buli",
+        "tert-buli",
+        "tert-butyllithium",
+        "et2zn",
+        "diethylzinc",
+        "me3al",
+        "alme3",
+        "trimethylaluminum",
+        "trimethylaluminium",
+    ];
+    const INERT_REQUIRED_PYROPHORICS: &[&str] = &[
+        "n-buli",
+        "s-buli",
+        "sec-buli",
+        "butyllithium",
+        "meli",
+        "methyllithium",
+        "phli",
+        "phenyllithium",
+        "lialh4",
+        "lah",
+        "lithium aluminum hydride",
+        "lithium aluminium hydride",
+        "nah",
+        "sodium hydride",
+        "kh",
+        "potassium hydride",
+        "dibal",
+        "dibal-h",
+        "diisobutylaluminum hydride",
+        "bh3",
+        "borane",
+    ];
+    const AZIDE_TOKENS: &[&str] = &[
+        "nan3",
+        "kn3",
+        "tmsn3",
+        "hn3",
+        "sodium azide",
+        "potassium azide",
+        "hydrazoic acid",
+    ];
+    const CHLORINATED_SOLVENTS: &[&str] = &[
+        "dcm",
+        "ch2cl2",
+        "dichloromethane",
+        "methylene chloride",
+        "chcl3",
+        "chloroform",
+        "ccl4",
+        "carbon tetrachloride",
+    ];
+    const ACID_TOKENS: &[&str] = &[
+        "hcl",
+        "h2so4",
+        "hno3",
+        "tfa",
+        "acoh",
+        "h3po4",
+        "hydrochloric acid",
+        "sulfuric acid",
+        "nitric acid",
+        "trifluoroacetic acid",
+        "acetic acid",
+    ];
+    const PEROXIDE_TOKENS: &[&str] = &[
+        "mcpba",
+        "h2o2",
+        "hydrogen peroxide",
+        "t-buooh",
+        "tbhp",
+        "benzoyl peroxide",
+        "peracetic acid",
+        "meta-chloroperoxybenzoic acid",
+        "m-chloroperoxybenzoic acid",
+    ];
+    const CYANIDE_TOKENS: &[&str] = &[
+        "nacn",
+        "kcn",
+        "tmscn",
+        "hcn",
+        "sodium cyanide",
+        "potassium cyanide",
+    ];
+    const SULFIDE_TOKENS: &[&str] = &[
+        "na2s",
+        "k2s",
+        "nahs",
+        "sodium sulfide",
+        "potassium sulfide",
+        "sodium hydrosulfide",
+    ];
+    const PHOSGENE_TOKENS: &[&str] = &["phosgene", "triphosgene", "diphosgene", "cocl2"];
+
+    let mut reagent_blobs: Vec<(usize, &str, String)> = Vec::new();
+    for (idx, r) in ir.reagents.iter().enumerate() {
+        if r.role == ReactionRole::Product {
+            continue;
+        }
+        let combined = match r.formula.as_deref() {
+            Some(f) if !f.is_empty() => format!("{} {}", r.name, f).to_ascii_lowercase(),
+            _ => r.name.to_ascii_lowercase(),
+        };
+        reagent_blobs.push((idx, r.name.as_str(), combined));
+    }
+
+    let step_text_lower: String = ir
+        .steps
+        .iter()
+        .filter_map(|s| s.details.as_deref())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let cond_solv_lower = ir
+        .conditions
+        .solvent
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let max_temp_c: Option<f64> = ir
+        .steps
+        .iter()
+        .filter_map(|s| s.temperature_c)
+        .chain(ir.conditions.temperature_c)
+        .filter(|t| t.is_finite())
+        .reduce(f64::max);
+
+    // 1) Pyrophoric / violently moisture-reactive reagent check
+    let has_inert_atm = matches!(
+        ir.conditions.atmosphere,
+        Some(Atmosphere::Nitrogen | Atmosphere::Argon)
+    );
+    for (idx, rname, blob) in &reagent_blobs {
+        if contains_any_token(blob, EXTREME_PYROPHORICS) {
+            issues.push(ValidationIssue {
+                severity: ValidationSeverity::Warning,
+                code: ValidationCode::PyrophoricMissingSafetyNote,
+                path: format!("reagents[{idx}].name"),
+                message: format!(
+                    "Extreme pyrophoric reagent '{rname}' used without an explicit safety note."
+                ),
+                suggestion: format!(
+                    "Add an inline safety note such as note-\"SAFETY: {rname} is highly pyrophoric — handle strictly air-free under dry N2/Ar with cannula transfer and quench carefully\"."
+                ),
+            });
+            break;
+        }
+        if !has_inert_atm && contains_any_token(blob, INERT_REQUIRED_PYROPHORICS) {
+            issues.push(ValidationIssue {
+                severity: ValidationSeverity::Warning,
+                code: ValidationCode::PyrophoricMissingSafetyNote,
+                path: format!("reagents[{idx}].name"),
+                message: format!(
+                    "Moisture-sensitive/pyrophoric reagent '{rname}' used without inert atmosphere (N2/Ar) or an explicit safety note."
+                ),
+                suggestion: format!(
+                    "Specify inert atmosphere _(n2)/_(ar) in SETUP_ or add note-\"SAFETY: {rname} is moisture-sensitive/pyrophoric — maintain dry inert atmosphere and control exotherm\"."
+                ),
+            });
+            break;
+        }
+    }
+
+    // 2) Incompatible / thermal-runaway hazard checks (at most one warning per protocol)
+    let has_azide = reagent_blobs
+        .iter()
+        .find(|(_, _, b)| contains_any_token(b, AZIDE_TOKENS))
+        .map(|(i, n, _)| (*i, *n));
+    let has_chlorinated_solvent = contains_any_token(&cond_solv_lower, CHLORINATED_SOLVENTS)
+        || reagent_blobs
+            .iter()
+            .any(|(_, _, b)| contains_any_token(b, CHLORINATED_SOLVENTS));
+    let has_acid = reagent_blobs
+        .iter()
+        .any(|(_, _, b)| contains_any_token(b, ACID_TOKENS))
+        || contains_any_token(&step_text_lower, ACID_TOKENS);
+
+    let mut incompat_warning: Option<(String, String, String)> = None;
+    if let Some((idx, azide_name)) = has_azide {
+        if has_chlorinated_solvent {
+            incompat_warning = Some((
+                format!("reagents[{idx}].name"),
+                format!(
+                    "Azide reagent '{azide_name}' combined with chlorinated solvent (risk of explosive diazidomethane/polyazide formation) without an explicit safety note."
+                ),
+                format!(
+                    "Add note-\"SAFETY: {azide_name} with chlorinated solvent can form shock-sensitive polyazides — avoid concentration/heating or substitute non-chlorinated solvent\"."
+                ),
+            ));
+        } else if has_acid {
+            incompat_warning = Some((
+                format!("reagents[{idx}].name"),
+                format!(
+                    "Azide reagent '{azide_name}' used with acid (toxic/explosive HN3 generation hazard) without an explicit safety note."
+                ),
+                format!(
+                    "Add note-\"SAFETY: {azide_name} + acid can generate toxic/explosive HN3 gas — handle behind blast shield in fume hood\"."
+                ),
+            ));
+        }
+    }
+    if incompat_warning.is_none() {
+        if let Some(t) = max_temp_c {
+            if t > 10.0 {
+                let has_diazonium = reagent_blobs
+                    .iter()
+                    .any(|(_, _, b)| b.contains("diazonium"))
+                    || step_text_lower.contains("diazonium")
+                    || (has_acid
+                        && reagent_blobs.iter().any(|(_, _, b)| {
+                            contains_any_token(b, &["nano2", "sodium nitrite", "t-buono"])
+                        }));
+                if has_diazonium {
+                    let t_str = format_compact_f64(t);
+                    incompat_warning = Some((
+                        "conditions.temperature_c".into(),
+                        format!(
+                            "Diazonium / diazotization chemistry heated to {t_str} °C (> 10 °C thermal decomposition hazard) without an explicit safety note."
+                        ),
+                        format!(
+                            "Add note-\"SAFETY: diazonium intermediate above 10 °C ({t_str} °C) — thermal decomposition/gas evolution hazard; use blast shield\"."
+                        ),
+                    ));
+                }
+            }
+            if incompat_warning.is_none() && t > 40.0 {
+                if let Some((idx, perox_name, _)) = reagent_blobs
+                    .iter()
+                    .find(|(_, _, b)| contains_any_token(b, PEROXIDE_TOKENS))
+                {
+                    let t_str = format_compact_f64(t);
+                    incompat_warning = Some((
+                        format!("reagents[{idx}].name"),
+                        format!(
+                            "Peroxide/peracid reagent '{perox_name}' heated to {t_str} °C (> 40 °C thermal runaway hazard) without an explicit safety note."
+                        ),
+                        format!(
+                            "Add note-\"SAFETY: {perox_name} heated to {t_str} °C — peroxide thermal runaway hazard; use blast shield and quench residual peroxides before concentration\"."
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some((path, message, suggestion)) = incompat_warning {
+        issues.push(ValidationIssue {
+            severity: ValidationSeverity::Warning,
+            code: ValidationCode::IncompatibleHazardMissingSafetyNote,
+            path,
+            message,
+            suggestion,
+        });
+    }
+
+    // 3) Acute toxic-gas evolution hazard checks (HCN, H2S, phosgene)
+    let mut toxic_gas_warning: Option<(String, String, String)> = None;
+    if let Some((idx, cn_name, _)) = reagent_blobs
+        .iter()
+        .find(|(_, _, b)| contains_any_token(b, CYANIDE_TOKENS))
+    {
+        if has_acid {
+            toxic_gas_warning = Some((
+                format!("reagents[{idx}].name"),
+                format!(
+                    "Cyanide reagent '{cn_name}' used with acid (lethal HCN gas evolution hazard) without an explicit safety note."
+                ),
+                format!(
+                    "Add note-\"SAFETY: {cn_name} + acid evolves lethal HCN gas — maintain basic pH during workup and operate in vented fume hood\"."
+                ),
+            ));
+        }
+    }
+    if toxic_gas_warning.is_none() {
+        if let Some((idx, s_name, _)) = reagent_blobs
+            .iter()
+            .find(|(_, _, b)| contains_any_token(b, SULFIDE_TOKENS))
+        {
+            if has_acid {
+                toxic_gas_warning = Some((
+                    format!("reagents[{idx}].name"),
+                    format!(
+                        "Sulfide reagent '{s_name}' used with acid (toxic H2S gas evolution hazard) without an explicit safety note."
+                    ),
+                    format!(
+                        "Add note-\"SAFETY: {s_name} + acid evolves toxic H2S gas — operate in fume hood with bleach scrubber\"."
+                    ),
+                ));
+            }
+        }
+    }
+    if toxic_gas_warning.is_none() {
+        if let Some((idx, phos_name, _)) = reagent_blobs
+            .iter()
+            .find(|(_, _, b)| contains_any_token(b, PHOSGENE_TOKENS) && !b.contains("(cocl)2"))
+        {
+            toxic_gas_warning = Some((
+                format!("reagents[{idx}].name"),
+                format!(
+                    "Acute toxic gas reagent '{phos_name}' used without an explicit safety note."
+                ),
+                format!(
+                    "Add note-\"SAFETY: {phos_name} releases highly toxic phosgene gas — handle strictly in fume hood with alkaline scrubber\"."
+                ),
+            ));
+        }
+    }
+    if let Some((path, message, suggestion)) = toxic_gas_warning {
+        issues.push(ValidationIssue {
+            severity: ValidationSeverity::Warning,
+            code: ValidationCode::ToxicGasMissingSafetyNote,
+            path,
+            message,
+            suggestion,
+        });
+    }
 }
 
 /// Formats structured validation feedback as a prompt suffix so an LLM critic loop can repair
