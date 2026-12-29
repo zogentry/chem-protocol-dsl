@@ -517,4 +517,47 @@ fn v56_prompt_and_schema_extensions_preserve_v55_compatibility() {
         .as_array()
         .unwrap();
     assert!(role_enum.iter().any(|v| v == "intermediate"));
+    assert!(DSL_SYSTEM_PROMPT_V56.contains("SAFETY:"));
+}
+
+#[test]
+fn pressurized_superheated_vessel_warns_until_safety_note_is_present() {
+    let without_note = "\
+REAGENTS:
+PRODUCT = coupled biaryl (150 mg, 82%)
+R1 = aryl bromide (187 mg, 1.0 mmol, 1.00 equiv)
+solv1 = THF (5 mL)
+
+SETUP_sealed-tube-15ml_(ar)|=TLC;
+REACTION_solv1+R1_temp120_stir2hr;
+WORKUP_cool-to-roomtemp|conc;
+PURIFICATION_flash-normal|EtOAc/hex-15%|yield-82%|product-white-solid";
+
+    let warn_val = validate_dsl_with_chemistry(without_note).unwrap();
+    // Valid pressurized chemistry, but emits a Warning prompting an explicit safety note
+    assert!(warn_val.valid, "sealed tube at 120 C should remain valid");
+    assert!(
+        warn_val.issues.iter().any(|i| {
+            i.code == DslIssueCode::PressurizedSuperheatedMissingSafetyNote
+                && i.severity == chem_protocol_dsl::DslIssueSeverity::Warning
+                && i.message.contains("66")
+        }),
+        "expected pressurized superheated safety-note warning, got: {:?}",
+        warn_val.issues
+    );
+
+    let with_note = without_note.replace(
+        "REACTION_solv1+R1_temp120_stir2hr;",
+        "REACTION_solv1+R1_temp120_stir2hr | note-\"SAFETY: THF heated to 120 °C (atmospheric bp 66 °C) in sealed tube — pressure buildup hazard\";",
+    );
+    let ok_val = validate_dsl_with_chemistry(&with_note).unwrap();
+    assert!(
+        ok_val.valid && ok_val.issues.is_empty(),
+        "safety note should clear warning, got:\n{}",
+        format_issues(&ok_val.issues)
+    );
+
+    let ir = compact_dsl_to_protocol_ir(&parse_compact_dsl(&with_note));
+    assert_eq!(ir.notes.len(), 1);
+    assert!(ir.notes[0].text.starts_with("SAFETY:"));
 }

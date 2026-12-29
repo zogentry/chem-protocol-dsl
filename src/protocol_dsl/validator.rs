@@ -94,6 +94,7 @@ pub enum DslIssueCode {
     WorkupTokenInPurification,
     UnknownPurificationToken,
     SolventBoilingPointExceeded,
+    PressurizedSuperheatedMissingSafetyNote,
     #[serde(rename = "yield_over_100")]
     YieldOver100,
     YieldOutOfRange,
@@ -262,6 +263,9 @@ pub fn validate_dsl(dsl: &str, options: ValidatorOptions) -> Result<DslValidatio
             let code = match ci.code {
                 ValidationCode::SolventBoilingPointExceeded => {
                     DslIssueCode::SolventBoilingPointExceeded
+                }
+                ValidationCode::PressurizedSuperheatedMissingSafetyNote => {
+                    DslIssueCode::PressurizedSuperheatedMissingSafetyNote
                 }
                 ValidationCode::YieldOutOfRange => DslIssueCode::YieldOutOfRange,
                 ValidationCode::MassMmolMwMismatch => DslIssueCode::MassMmolMwMismatch,

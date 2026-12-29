@@ -28,6 +28,7 @@ pub enum ValidationCode {
     YieldOutOfRange,
     YieldMassExceedsTheoretical,
     SolventBoilingPointExceeded,
+    PressurizedSuperheatedMissingSafetyNote,
     EmptyProtocolSteps,
 }
 
@@ -333,6 +334,51 @@ pub fn validate_protocol(ir: &ProtocolIr) -> ValidationReport {
         }
     }
 
+    // Pressurized superheated safety-note check: valid chemistry, but prompt for an explicit
+    // indexed `note-"SAFETY: ..."` whenever a sealed vessel heats a solvent above its atmospheric bp.
+    if ir.conditions.sealed && !ir.conditions.neat && !has_safety_note(ir) {
+        let mut superheated: Option<(&str, f64, i16, String)> = None;
+        for (idx, step) in ir.steps.iter().enumerate() {
+            if let Some(t) = step.temperature_c {
+                let effective_sol = step.solvent.as_deref().or(ir.conditions.solvent.as_deref());
+                if let Some(sol) = effective_sol {
+                    if let Some(bp) = lookup_solvent_bp_c(sol) {
+                        if t.is_finite() && t > f64::from(bp) + 5.0 {
+                            superheated = Some((sol, t, bp, format!("steps[{idx}].temperature_c")));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if superheated.is_none() {
+            if let (Some(t), Some(sol)) = (
+                ir.conditions.temperature_c,
+                ir.conditions.solvent.as_deref(),
+            ) {
+                if let Some(bp) = lookup_solvent_bp_c(sol) {
+                    if t.is_finite() && t > f64::from(bp) + 5.0 {
+                        superheated = Some((sol, t, bp, "conditions.temperature_c".into()));
+                    }
+                }
+            }
+        }
+        if let Some((sol, t, bp, path)) = superheated {
+            let t_str = format_compact_f64(t);
+            issues.push(ValidationIssue {
+                severity: ValidationSeverity::Warning,
+                code: ValidationCode::PressurizedSuperheatedMissingSafetyNote,
+                path,
+                message: format!(
+                    "Pressurized vessel heats {sol} to {t_str} °C (atmospheric bp {bp} °C) without an explicit safety note."
+                ),
+                suggestion: format!(
+                    "Add an inline safety note such as note-\"SAFETY: {sol} heated to {t_str} °C (atmospheric bp {bp} °C) in pressurized vessel — pressure buildup hazard\"."
+                ),
+            });
+        }
+    }
+
     // Yield validation
     if let Some(y) = &ir.isolated_yield {
         if let Some(pid) = y.product_id.as_deref() {
@@ -534,6 +580,23 @@ fn check_reagent_quantities(r: &ReagentSpec, base: &str, issues: &mut Vec<Valida
             }
         }
     }
+}
+
+fn has_safety_note(ir: &ProtocolIr) -> bool {
+    const SAFETY_KEYWORDS: &[&str] = &[
+        "safety",
+        "caution",
+        "warning",
+        "hazard",
+        "pressure",
+        "boiling",
+        "superheat",
+        "shield",
+    ];
+    ir.notes.iter().any(|n| {
+        let lower = n.text.to_ascii_lowercase();
+        SAFETY_KEYWORDS.iter().any(|kw| lower.contains(kw))
+    })
 }
 
 /// Formats structured validation feedback as a prompt suffix so an LLM critic loop can repair

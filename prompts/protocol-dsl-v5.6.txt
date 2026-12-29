@@ -817,4 +817,9 @@ ALWAYS include solvent in first reaction phase: REACTION_solv1+reagents...
    - NEVER put a compound number in `product-<appearance>` (use `product-white-solid` or `product-unknown`, NOT `product-3`).
    - Prefer `_stir<H>hr` (or `_stir<H>h`) for hour durations instead of mental-math minute conversions.
 
+6. ON-THE-FLY SAFETY NOTES (PRESSURIZED SUPERHEATING & HAZARDS):
+   - Whenever a pressurized vessel (`sealed-tube`, `mw-vial`, `autoclave`, `bomb`, `parr`, `screw-cap`) heats a solvent above its atmospheric boiling point (e.g., THF > 66 °C, MeCN > 82 °C, EtOH > 78 °C, 1,4-dioxane > 101 °C), emit an explicit inline safety note:
+     `note-"SAFETY: <solvent> heated to <T> °C (atmospheric bp <bp> °C) in pressurized vessel — pressure buildup hazard"`
+   - Use the same `note-"SAFETY: ..."` prefix for other notable hazards (pyrophorics, strong exotherms, toxic gases, blast-shield precautions).
+
 OUTPUT ONLY the DSL. No explanation. No markdown.
